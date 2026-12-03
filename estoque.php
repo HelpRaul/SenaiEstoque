@@ -12,16 +12,10 @@
 
 require_once __DIR__ . '/auth.php';
 
-// Posições fixas da planta baixa, na mesma ordem de BASE_FLOORPLAN em index.php
-// (esquerda, fundo, centro, direita). Manter os dois em sincronia.
-const BASE_SLOT_CODES = ['M1', 'M2', 'M3', 'G1', 'E1', 'E2', 'C1', 'F1', 'F2', 'I1', 'P1', 'D1', 'D2', 'D3', 'A1'];
-
-const MAX_QTY            = 1000000;
-const MAX_IMPORT_ITEMS   = 5000;
-const ID_PATTERN         = '/^[A-Za-z0-9_-]{1,64}$/';
-const SKU_PATTERN        = '/^[A-Z0-9][A-Z0-9._\/-]{0,31}$/';
-const CUSTOM_SLOT_REGEX  = '/^[A-Z0-9_-]{1,6}$/';
-const STORED_SLOT_REGEX  = '/^[A-Z0-9_-]{1,16}$/';
+const MAX_QTY          = 1000000;
+const MAX_IMPORT_ITEMS = 5000;
+const ID_PATTERN       = '/^[A-Za-z0-9_-]{1,64}$/';
+const SKU_PATTERN      = '/^[A-Z0-9][A-Z0-9._\/-]{0,31}$/';
 
 // -----------------------------------------------------------------------------
 // Validação de entrada
@@ -77,14 +71,6 @@ function inputId(array $in, string $key, string $label): string {
     $value = inputString($in, $key, $label, 64, true);
     if (!preg_match(ID_PATTERN, $value)) {
         throw new AppException("Identificador inválido em \"{$label}\".");
-    }
-    return $value;
-}
-
-function inputSlotCode(array $in, string $key, string $label): string {
-    $value = strtoupper(inputString($in, $key, $label, 16, true));
-    if (!preg_match(STORED_SLOT_REGEX, $value)) {
-        throw new AppException("Código de posição inválido em \"{$label}\".");
     }
     return $value;
 }
@@ -180,52 +166,25 @@ function requireProduct(PDO $pdo, string $id): array {
     return $p;
 }
 
-function findSlot(PDO $pdo, string $code): ?array {
-    $stmt = $pdo->prepare('SELECT * FROM `slots` WHERE `slot_code` = ? AND `qty` > 0');
-    $stmt->execute([$code]);
-    return $stmt->fetch() ?: null;
-}
-
-function requireOccupiedSlot(PDO $pdo, string $code): array {
-    $slot = findSlot($pdo, $code);
-    if (!$slot) {
-        throw new AppException("A posição {$code} está vazia. Os dados podem ter sido alterados por outro usuário.", 409);
+/** Lote com saldo; erro 409 se ele já foi consumido ou removido por outro usuário. */
+function requireLot(PDO $pdo, string $id): array {
+    $stmt = $pdo->prepare('SELECT * FROM `unallocated_lots` WHERE `id` = ? AND `qty` > 0');
+    $stmt->execute([$id]);
+    $lot = $stmt->fetch();
+    if (!$lot) {
+        throw new AppException('Este lote não tem mais saldo. Os dados podem ter sido alterados por outro usuário.', 409);
     }
-    return $slot;
+    return $lot;
 }
 
-/** Todas as posições válidas (fixas + extras), na ordem de exibição do mapa. */
-function allSlotCodes(PDO $pdo): array {
-    $custom = $pdo->query('SELECT `code` FROM `custom_slots` ORDER BY `created_at`, `code`')->fetchAll(PDO::FETCH_COLUMN);
-    return array_merge(BASE_SLOT_CODES, array_map('strval', $custom));
-}
-
-function requireValidSlotCode(PDO $pdo, string $code): void {
-    if (!in_array($code, allSlotCodes($pdo), true)) {
-        throw new AppException("A posição {$code} não existe no mapa.", 404);
-    }
+/** Texto do lote no histórico: número do lote, ou "-" quando não informado. */
+function lotRef(array $lot): string {
+    $ref = trim((string)($lot['lot'] ?? ''));
+    return $ref !== '' ? "Lote {$ref}" : '-';
 }
 
 function productLabel(array $p): string {
     return (string)$p['name'];
-}
-
-/** Move o conteúdo de uma posição para o Estoque Geral (lote não alocado). */
-function moveSlotToGeneral(PDO $pdo, array $user, array $slot, string $reason): void {
-    $prod = findProduct($pdo, $slot['product_id']);
-    $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `observations`) VALUES (?, ?, ?, ?, ?, ?)')
-        ->execute([
-            newId('lot'),
-            $slot['product_id'],
-            (int)$slot['qty'],
-            $slot['entry_date'] ?: date('Y-m-d'),
-            (string)($slot['expiry_date'] ?? ''),
-            (string)($slot['observations'] ?: ($slot['lot'] ?? '')),
-        ]);
-    $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$slot['slot_code']]);
-    if ($prod) {
-        logHistory($pdo, $user, 'TRANSFERENCIA', productLabel($prod), $slot['slot_code'] . ' → Geral', $slot['qty'] . ' ' . $prod['unit'], $reason);
-    }
 }
 
 function buildState(PDO $pdo): array {
@@ -248,32 +207,17 @@ function buildState(PDO $pdo): array {
         ];
     }, $pdo->query('SELECT * FROM `products` ORDER BY `name` ASC')->fetchAll());
 
-    $slots = [];
-    foreach ($pdo->query('SELECT * FROM `slots` WHERE `qty` > 0')->fetchAll() as $s) {
-        $slots[$s['slot_code']] = [
-            'productId'    => (string)$s['product_id'],
-            'qty'          => (int)$s['qty'],
-            'entryDate'    => (string)($s['entry_date'] ?? ''),
-            'expiryDate'   => (string)($s['expiry_date'] ?? ''),
-            'lot'          => (string)($s['lot'] ?? ''),
-            'observations' => (string)($s['observations'] ?? ''),
-        ];
-    }
-
-    $unallocatedLots = array_map(function ($l) {
+    $lots = array_map(function ($l) {
         return [
             'id'           => (string)$l['id'],
             'productId'    => (string)$l['product_id'],
             'qty'          => (int)$l['qty'],
             'entryDate'    => (string)($l['entry_date'] ?? ''),
             'expiryDate'   => (string)($l['expiry_date'] ?? ''),
+            'lot'          => (string)($l['lot'] ?? ''),
             'observations' => (string)($l['observations'] ?? ''),
         ];
     }, $pdo->query('SELECT * FROM `unallocated_lots` WHERE `qty` > 0 ORDER BY `updated_at`, `id`')->fetchAll());
-
-    $customSlots = array_map(function ($c) {
-        return ['code' => (string)$c['code'], 'label' => (string)$c['label']];
-    }, $pdo->query('SELECT * FROM `custom_slots` ORDER BY `created_at`, `code`')->fetchAll());
 
     $history = array_map(function ($h) {
         return [
@@ -289,12 +233,10 @@ function buildState(PDO $pdo): array {
     }, $pdo->query('SELECT * FROM `history` ORDER BY `created_at` DESC, `id` DESC LIMIT 250')->fetchAll());
 
     return [
-        'products'        => $products,
-        'slots'           => (object)$slots,
-        'unallocatedLots' => $unallocatedLots,
-        'customSlots'     => $customSlots,
-        'history'         => $history,
-        'serverTime'      => date('Y-m-d H:i:s'),
+        'products'   => $products,
+        'lots'       => $lots,
+        'history'    => $history,
+        'serverTime' => date('Y-m-d H:i:s'),
     ];
 }
 
@@ -387,13 +329,10 @@ function opProductDelete(PDO $pdo, array $user, array $in): string {
     $id = inputId($in, 'id', 'Produto');
     return runWrite($pdo, function () use ($pdo, $user, $id) {
         $prod = requireProduct($pdo, $id);
-        $q1 = $pdo->prepare('SELECT COALESCE(SUM(`qty`), 0) FROM `slots` WHERE `product_id` = ?');
-        $q1->execute([$id]);
-        $q2 = $pdo->prepare('SELECT COALESCE(SUM(`qty`), 0) FROM `unallocated_lots` WHERE `product_id` = ?');
-        $q2->execute([$id]);
-        $total = (int)$q1->fetchColumn() + (int)$q2->fetchColumn();
+        $q = $pdo->prepare('SELECT COALESCE(SUM(`qty`), 0) FROM `unallocated_lots` WHERE `product_id` = ?');
+        $q->execute([$id]);
+        $total = (int)$q->fetchColumn();
 
-        $pdo->prepare('DELETE FROM `slots` WHERE `product_id` = ?')->execute([$id]);
         $pdo->prepare('DELETE FROM `unallocated_lots` WHERE `product_id` = ?')->execute([$id]);
         $pdo->prepare('DELETE FROM `products` WHERE `id` = ?')->execute([$id]);
 
@@ -406,142 +345,63 @@ function opProductDelete(PDO $pdo, array $user, array $in): string {
 // Movimentações de estoque
 // -----------------------------------------------------------------------------
 
-/** Entrada / endereçamento de um lote em uma posição do mapa. */
-function opAllocate(PDO $pdo, array $user, array $in): string {
+/**
+ * Entrada de mercadoria: cria um lote no estoque. Se já houver um lote do mesmo
+ * produto com a mesma validade e o mesmo número de lote, a quantidade é somada a ele.
+ */
+function opStockEntry(PDO $pdo, array $user, array $in): string {
     $productId  = inputId($in, 'productId', 'Produto');
-    $slotCode   = inputSlotCode($in, 'slotCode', 'Posição');
     $qty        = inputInt($in, 'qty', 'Quantidade', 1, MAX_QTY);
     $entryDate  = inputDate($in, 'entryDate', 'Data de entrada') ?: date('Y-m-d');
     $expiryDate = inputDate($in, 'expiryDate', 'Validade');
     $lot        = inputString($in, 'lot', 'Lote', 64);
-    $displace   = !empty($in['displace']);
 
-    return runWrite($pdo, function () use ($pdo, $user, $productId, $slotCode, $qty, $entryDate, $expiryDate, $lot, $displace) {
+    return runWrite($pdo, function () use ($pdo, $user, $productId, $qty, $entryDate, $expiryDate, $lot) {
         $prod = requireProduct($pdo, $productId);
-        requireValidSlotCode($pdo, $slotCode);
 
-        // Primeiro consome lotes do Estoque Geral deste produto (vence primeiro, sai primeiro)
-        $remaining = $qty;
-        $fromGeneral = 0;
-        $lots = $pdo->prepare("SELECT * FROM `unallocated_lots` WHERE `product_id` = ? AND `qty` > 0
-                                ORDER BY (`expiry_date` IS NULL OR `expiry_date` = ''), `expiry_date`, `entry_date`");
-        $lots->execute([$productId]);
-        foreach ($lots->fetchAll() as $l) {
-            if ($remaining <= 0) break;
-            $take = min((int)$l['qty'], $remaining);
-            $remaining -= $take;
-            $fromGeneral += $take;
-            if ($take >= (int)$l['qty']) {
-                $pdo->prepare('DELETE FROM `unallocated_lots` WHERE `id` = ?')->execute([$l['id']]);
-            } else {
-                $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` - ? WHERE `id` = ?')->execute([$take, $l['id']]);
+        $stmt = $pdo->prepare("SELECT * FROM `unallocated_lots`
+                                WHERE `product_id` = ? AND COALESCE(`expiry_date`, '') = ? AND COALESCE(`lot`, '') = ? AND `qty` > 0
+                                LIMIT 1");
+        $stmt->execute([$productId, $expiryDate, $lot]);
+        $same = $stmt->fetch();
+
+        if ($same) {
+            if ((int)$same['qty'] + $qty > MAX_QTY) {
+                throw new AppException('A quantidade total do lote ultrapassaria o limite permitido.');
             }
-        }
-
-        $existing = findSlot($pdo, $slotCode);
-        if ($existing && $existing['product_id'] === $productId) {
-            $newQty = (int)$existing['qty'] + $qty;
-            if ($newQty > MAX_QTY) throw new AppException('A quantidade total da posição ultrapassaria o limite permitido.');
-            $pdo->prepare('UPDATE `slots` SET `qty` = ?, `entry_date` = ?, `expiry_date` = ?, `lot` = IF(? = \'\', `lot`, ?) WHERE `slot_code` = ?')
-                ->execute([$newQty, $entryDate, $expiryDate, $lot, $lot, $slotCode]);
+            $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` + ?, `entry_date` = ? WHERE `id` = ?')
+                ->execute([$qty, $entryDate, $same['id']]);
         } else {
-            if ($existing) {
-                if (!$displace) {
-                    throw new AppException("A posição {$slotCode} está ocupada por outro produto. Confirme para movê-lo ao Estoque Geral.", 409);
-                }
-                moveSlotToGeneral($pdo, $user, $existing, 'Movido para Estoque Geral ao realocar posição');
-            }
-            $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$slotCode]);
-            $pdo->prepare('INSERT INTO `slots` (`slot_code`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                ->execute([$slotCode, $productId, $qty, $entryDate, $expiryDate, $lot, (string)($prod['observations'] ?? '')]);
+            $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, ?, ?)')
+                ->execute([newId('lot'), $productId, $qty, $entryDate, $expiryDate, $lot, '']);
         }
 
-        $note = 'Validade: ' . formatDateBR($expiryDate) . ($lot !== '' ? " • Lote: {$lot}" : '');
-        if ($fromGeneral > 0) {
-            $note .= " • {$fromGeneral} {$prod['unit']} vindos do Estoque Geral";
-        }
-        logHistory($pdo, $user, 'ENTRADA', productLabel($prod), $slotCode, "+{$qty} {$prod['unit']}", $note);
-        return "{$qty} {$prod['unit']} alocado(s) em {$slotCode}!";
+        logHistory($pdo, $user, 'ENTRADA', productLabel($prod), $lot !== '' ? "Lote {$lot}" : '-', "+{$qty} {$prod['unit']}",
+            'Validade: ' . formatDateBR($expiryDate));
+        return "Entrada de {$qty} {$prod['unit']} registrada!";
     });
 }
 
-/** Baixa (saída) de uma posição. Nunca permite retirar mais que o saldo. */
+/** Baixa (saída) de um lote. Nunca permite retirar mais que o saldo. */
 function opWithdraw(PDO $pdo, array $user, array $in): string {
-    $slotCode = inputSlotCode($in, 'slotCode', 'Posição');
-    $qty      = inputInt($in, 'qty', 'Quantidade', 1, MAX_QTY);
-    $note     = inputString($in, 'note', 'Motivo', 255);
+    $lotId = inputId($in, 'lotId', 'Lote');
+    $qty   = inputInt($in, 'qty', 'Quantidade', 1, MAX_QTY);
+    $note  = inputString($in, 'note', 'Motivo', 255);
 
-    return runWrite($pdo, function () use ($pdo, $user, $slotCode, $qty, $note) {
-        $slot = requireOccupiedSlot($pdo, $slotCode);
-        $prod = requireProduct($pdo, $slot['product_id']);
-        $balance = (int)$slot['qty'];
+    return runWrite($pdo, function () use ($pdo, $user, $lotId, $qty, $note) {
+        $lot  = requireLot($pdo, $lotId);
+        $prod = requireProduct($pdo, $lot['product_id']);
+        $balance = (int)$lot['qty'];
         if ($qty > $balance) {
-            throw new AppException("Quantidade solicitada ({$qty}) maior que o saldo da posição {$slotCode} ({$balance} {$prod['unit']}).", 422);
+            throw new AppException("Quantidade solicitada ({$qty}) maior que o saldo do lote ({$balance} {$prod['unit']}).", 422);
         }
         if ($qty === $balance) {
-            $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$slotCode]);
+            $pdo->prepare('DELETE FROM `unallocated_lots` WHERE `id` = ?')->execute([$lotId]);
         } else {
-            $pdo->prepare('UPDATE `slots` SET `qty` = `qty` - ? WHERE `slot_code` = ?')->execute([$qty, $slotCode]);
+            $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` - ? WHERE `id` = ?')->execute([$qty, $lotId]);
         }
-        logHistory($pdo, $user, 'SAIDA', productLabel($prod), $slotCode, "-{$qty} {$prod['unit']}", $note ?: 'Baixa manual');
+        logHistory($pdo, $user, 'SAIDA', productLabel($prod), lotRef($lot), "-{$qty} {$prod['unit']}", $note ?: 'Baixa manual');
         return "Baixa de {$qty} {$prod['unit']} registrada!";
-    });
-}
-
-/** Transferência entre posições. A quantidade nunca ultrapassa o saldo de origem. */
-function opTransfer(PDO $pdo, array $user, array $in): string {
-    $from     = inputSlotCode($in, 'fromCode', 'Origem');
-    $to       = inputSlotCode($in, 'toCode', 'Destino');
-    $qty      = inputInt($in, 'qty', 'Quantidade', 1, MAX_QTY);
-    $displace = !empty($in['displace']);
-    if ($from === $to) {
-        throw new AppException('A posição de destino deve ser diferente da origem.');
-    }
-
-    return runWrite($pdo, function () use ($pdo, $user, $from, $to, $qty, $displace) {
-        requireValidSlotCode($pdo, $to);
-        $src  = requireOccupiedSlot($pdo, $from);
-        $prod = requireProduct($pdo, $src['product_id']);
-        $balance = (int)$src['qty'];
-        if ($qty > $balance) {
-            throw new AppException("Quantidade ({$qty}) maior que o saldo disponível em {$from} ({$balance} {$prod['unit']}).", 422);
-        }
-
-        $dest = findSlot($pdo, $to);
-        if ($dest && $dest['product_id'] === $src['product_id']) {
-            if ((int)$dest['qty'] + $qty > MAX_QTY) throw new AppException('A quantidade total do destino ultrapassaria o limite permitido.');
-            $pdo->prepare('UPDATE `slots` SET `qty` = `qty` + ? WHERE `slot_code` = ?')->execute([$qty, $to]);
-        } else {
-            if ($dest) {
-                if (!$displace) {
-                    throw new AppException("A posição {$to} está ocupada por outro produto. Confirme para movê-lo ao Estoque Geral.", 409);
-                }
-                moveSlotToGeneral($pdo, $user, $dest, 'Movido para Estoque Geral ao receber transferência');
-            }
-            $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$to]);
-            $pdo->prepare('INSERT INTO `slots` (`slot_code`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                ->execute([$to, $src['product_id'], $qty, $src['entry_date'], $src['expiry_date'], $src['lot'], (string)($src['observations'] ?? '')]);
-        }
-
-        if ($qty === $balance) {
-            $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$from]);
-        } else {
-            $pdo->prepare('UPDATE `slots` SET `qty` = `qty` - ? WHERE `slot_code` = ?')->execute([$qty, $from]);
-        }
-
-        logHistory($pdo, $user, 'TRANSFERENCIA', productLabel($prod), "{$from} → {$to}", "{$qty} {$prod['unit']}", 'Remanejamento interno');
-        return "Transferido para {$to}!";
-    });
-}
-
-function opSlotClear(PDO $pdo, array $user, array $in): string {
-    $slotCode = inputSlotCode($in, 'slotCode', 'Posição');
-    return runWrite($pdo, function () use ($pdo, $user, $slotCode) {
-        $slot = requireOccupiedSlot($pdo, $slotCode);
-        $prod = findProduct($pdo, $slot['product_id']);
-        $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$slotCode]);
-        logHistory($pdo, $user, 'SAIDA', $prod ? productLabel($prod) : 'Produto removido', $slotCode, "-{$slot['qty']} " . ($prod['unit'] ?? 'un'), 'Posição esvaziada');
-        return "Posição {$slotCode} liberada.";
     });
 }
 
@@ -549,13 +409,13 @@ function opExpiryUpdate(PDO $pdo, array $user, array $in): string {
     $type = (string)($in['targetType'] ?? '');
     $date = inputDate($in, 'date', 'Nova validade', true);
 
-    if ($type === 'slot') {
-        $code = inputSlotCode($in, 'id', 'Posição');
-        return runWrite($pdo, function () use ($pdo, $user, $code, $date) {
-            $slot = requireOccupiedSlot($pdo, $code);
-            $prod = requireProduct($pdo, $slot['product_id']);
-            $pdo->prepare('UPDATE `slots` SET `expiry_date` = ? WHERE `slot_code` = ?')->execute([$date, $code]);
-            logHistory($pdo, $user, 'VALIDADE', productLabel($prod), $code, "{$slot['qty']} {$prod['unit']}", 'Nova validade: ' . formatDateBR($date));
+    if ($type === 'lot') {
+        $id = inputId($in, 'id', 'Lote');
+        return runWrite($pdo, function () use ($pdo, $user, $id, $date) {
+            $lot  = requireLot($pdo, $id);
+            $prod = requireProduct($pdo, $lot['product_id']);
+            $pdo->prepare('UPDATE `unallocated_lots` SET `expiry_date` = ? WHERE `id` = ?')->execute([$date, $id]);
+            logHistory($pdo, $user, 'VALIDADE', productLabel($prod), lotRef($lot), "{$lot['qty']} {$prod['unit']}", 'Nova validade: ' . formatDateBR($date));
             return 'Data de validade atualizada!';
         });
     }
@@ -581,108 +441,35 @@ function opQuickAdjust(PDO $pdo, array $user, array $in): string {
         $prod = requireProduct($pdo, $productId);
 
         if ($delta > 0) {
-            $stmt = $pdo->prepare('SELECT * FROM `slots` WHERE `product_id` = ? AND `qty` > 0 ORDER BY `slot_code` LIMIT 1');
+            $stmt = $pdo->prepare('SELECT * FROM `unallocated_lots` WHERE `product_id` = ? AND `qty` > 0 ORDER BY `entry_date` DESC, `id` LIMIT 1');
             $stmt->execute([$productId]);
-            $slot = $stmt->fetch();
-            if ($slot) {
-                if ((int)$slot['qty'] >= MAX_QTY) throw new AppException('Limite de quantidade atingido.');
-                $pdo->prepare('UPDATE `slots` SET `qty` = `qty` + 1 WHERE `slot_code` = ?')->execute([$slot['slot_code']]);
-                $where = $slot['slot_code'];
+            $lot = $stmt->fetch();
+            if ($lot) {
+                if ((int)$lot['qty'] >= MAX_QTY) throw new AppException('Limite de quantidade atingido.');
+                $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` + 1 WHERE `id` = ?')->execute([$lot['id']]);
+                $ref = lotRef($lot);
             } else {
-                $stmt = $pdo->prepare('SELECT * FROM `unallocated_lots` WHERE `product_id` = ? AND `qty` > 0 ORDER BY `entry_date` LIMIT 1');
-                $stmt->execute([$productId]);
-                $lot = $stmt->fetch();
-                if ($lot) {
-                    $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` + 1 WHERE `id` = ?')->execute([$lot['id']]);
-                } else {
-                    $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `observations`) VALUES (?, ?, 1, ?, ?, ?)')
-                        ->execute([newId('lot'), $productId, date('Y-m-d'), (string)($prod['default_expiry'] ?? ''), (string)($prod['observations'] ?? '')]);
-                }
-                $where = 'Geral';
+                $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, 1, ?, ?, \'\', ?)')
+                    ->execute([newId('lot'), $productId, date('Y-m-d'), (string)($prod['default_expiry'] ?? ''), (string)($prod['observations'] ?? '')]);
+                $ref = '-';
             }
-            logHistory($pdo, $user, 'ENTRADA', productLabel($prod), $where, "+1 {$prod['unit']}", 'Ajuste rápido (+) no Resumo Geral');
+            logHistory($pdo, $user, 'ENTRADA', productLabel($prod), $ref, "+1 {$prod['unit']}", 'Ajuste rápido (+) no Resumo Geral');
             return "+1 {$prod['unit']} em \"{$prod['name']}\"";
         }
 
-        // Saída: escolhe o lote/posição com vencimento mais próximo (sem validade = por último)
-        $candidates = [];
-        $s = $pdo->prepare('SELECT `slot_code` AS `ref`, `qty`, `expiry_date` FROM `slots` WHERE `product_id` = ? AND `qty` > 0');
-        $s->execute([$productId]);
-        foreach ($s->fetchAll() as $r) $candidates[] = ['type' => 'slot'] + $r;
-        $l = $pdo->prepare('SELECT `id` AS `ref`, `qty`, `expiry_date` FROM `unallocated_lots` WHERE `product_id` = ? AND `qty` > 0');
-        $l->execute([$productId]);
-        foreach ($l->fetchAll() as $r) $candidates[] = ['type' => 'lot'] + $r;
-
-        if (!$candidates) {
+        // Saída: lote com vencimento mais próximo (sem validade = por último)
+        $stmt = $pdo->prepare("SELECT * FROM `unallocated_lots` WHERE `product_id` = ? AND `qty` > 0
+                                ORDER BY (`expiry_date` IS NULL OR `expiry_date` = ''), `expiry_date`, `entry_date` LIMIT 1");
+        $stmt->execute([$productId]);
+        $lot = $stmt->fetch();
+        if (!$lot) {
             throw new AppException('Produto já está com saldo zerado.', 422);
         }
-        usort($candidates, function ($a, $b) {
-            $ea = isValidIsoDate((string)$a['expiry_date']) ? $a['expiry_date'] : '9999-12-31';
-            $eb = isValidIsoDate((string)$b['expiry_date']) ? $b['expiry_date'] : '9999-12-31';
-            return strcmp($ea, $eb);
-        });
-        $t = $candidates[0];
+        if ((int)$lot['qty'] <= 1) $pdo->prepare('DELETE FROM `unallocated_lots` WHERE `id` = ?')->execute([$lot['id']]);
+        else $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` - 1 WHERE `id` = ?')->execute([$lot['id']]);
 
-        if ($t['type'] === 'slot') {
-            if ((int)$t['qty'] <= 1) $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$t['ref']]);
-            else $pdo->prepare('UPDATE `slots` SET `qty` = `qty` - 1 WHERE `slot_code` = ?')->execute([$t['ref']]);
-            $where = $t['ref'];
-        } else {
-            if ((int)$t['qty'] <= 1) $pdo->prepare('DELETE FROM `unallocated_lots` WHERE `id` = ?')->execute([$t['ref']]);
-            else $pdo->prepare('UPDATE `unallocated_lots` SET `qty` = `qty` - 1 WHERE `id` = ?')->execute([$t['ref']]);
-            $where = 'Geral';
-        }
-        logHistory($pdo, $user, 'SAIDA', productLabel($prod), $where, "-1 {$prod['unit']}", 'Ajuste rápido (−) no Resumo Geral');
+        logHistory($pdo, $user, 'SAIDA', productLabel($prod), lotRef($lot), "-1 {$prod['unit']}", 'Ajuste rápido (−) no Resumo Geral');
         return "-1 {$prod['unit']} em \"{$prod['name']}\"";
-    });
-}
-
-// -----------------------------------------------------------------------------
-// Posições do mapa (administrador)
-// -----------------------------------------------------------------------------
-
-function opCustomSlotAdd(PDO $pdo, array $user, array $in): string {
-    $code  = strtoupper(inputString($in, 'code', 'Código', 6, true));
-    $label = inputString($in, 'label', 'Descrição', 128, true);
-    if (!preg_match(CUSTOM_SLOT_REGEX, $code)) {
-        throw new AppException('Código da posição inválido: use até 6 letras, números, hífen ou sublinhado.');
-    }
-    return runWrite($pdo, function () use ($pdo, $user, $code, $label) {
-        if (in_array($code, allSlotCodes($pdo), true)) {
-            throw new AppException('Já existe uma posição com esse código.', 409);
-        }
-        $pdo->prepare('INSERT INTO `custom_slots` (`code`, `label`) VALUES (?, ?)')->execute([$code, $label]);
-        logHistory($pdo, $user, 'SISTEMA', 'Mapa 2D', $code, '-', "Posição extra criada: {$label}");
-        return "Posição {$code} adicionada ao mapa!";
-    });
-}
-
-function opCustomSlotRemove(PDO $pdo, array $user, array $in): string {
-    $code = inputSlotCode($in, 'code', 'Posição');
-    return runWrite($pdo, function () use ($pdo, $user, $code) {
-        $stmt = $pdo->prepare('SELECT 1 FROM `custom_slots` WHERE `code` = ?');
-        $stmt->execute([$code]);
-        if (!$stmt->fetchColumn()) {
-            throw new AppException("A posição extra {$code} não existe.", 404);
-        }
-        $slot = findSlot($pdo, $code);
-        if ($slot) {
-            // O saldo não é perdido: vai para o Estoque Geral
-            moveSlotToGeneral($pdo, $user, $slot, 'Posição extra removida do mapa');
-        }
-        $pdo->prepare('DELETE FROM `slots` WHERE `slot_code` = ?')->execute([$code]);
-        $pdo->prepare('DELETE FROM `custom_slots` WHERE `code` = ?')->execute([$code]);
-        logHistory($pdo, $user, 'SISTEMA', 'Mapa 2D', $code, '-', 'Posição extra removida');
-        return $slot ? "Posição {$code} removida. O saldo foi movido para o Estoque Geral." : "Posição {$code} removida.";
-    });
-}
-
-function opSlotsResetAll(PDO $pdo, array $user): string {
-    return runWrite($pdo, function () use ($pdo, $user) {
-        $row = $pdo->query('SELECT COUNT(*) AS `n`, COALESCE(SUM(`qty`), 0) AS `total` FROM `slots` WHERE `qty` > 0')->fetch();
-        $pdo->exec('DELETE FROM `slots`');
-        logHistory($pdo, $user, 'SAIDA', 'Todas as posições', 'MAPA', "-{$row['total']} itens", "Limpeza geral do mapa 2D ({$row['n']} posições)");
-        return 'Todas as posições do mapa foram liberadas.';
     });
 }
 
@@ -711,8 +498,6 @@ function opImportItems(PDO $pdo, array $user, array $in): string {
     if ($mode === 'replace' && !isAdmin($user)) {
         throw new AppException('Somente administradores podem substituir o estoque pela planilha.', 403);
     }
-    $autoAllocate = !empty($in['autoAllocate']);
-
     // Valida tudo antes de gravar qualquer coisa
     $clean = [];
     foreach (array_values($items) as $i => $item) {
@@ -726,7 +511,6 @@ function opImportItems(PDO $pdo, array $user, array $in): string {
                 'unit'         => inputString($item, 'unit', 'Unidade', 16) ?: 'un',
                 'qty'          => inputInt(['v' => $item['qty'] ?? 0], 'v', 'Quantidade', 0, MAX_QTY),
                 'expiryDate'   => inputDate($item, 'expiryDate', 'Validade'),
-                'slotCode'     => strtoupper(inputString($item, 'slotCode', 'Posição', 16)),
                 'observations' => inputString($item, 'observations', 'Observações', 2000),
             ];
         } catch (AppException $e) {
@@ -734,9 +518,8 @@ function opImportItems(PDO $pdo, array $user, array $in): string {
         }
     }
 
-    return runWrite($pdo, function () use ($pdo, $user, $clean, $mode, $autoAllocate) {
+    return runWrite($pdo, function () use ($pdo, $user, $clean, $mode) {
         if ($mode === 'replace') {
-            $pdo->exec('DELETE FROM `slots`');
             $pdo->exec('DELETE FROM `unallocated_lots`');
             $pdo->exec('DELETE FROM `products`');
         }
@@ -748,9 +531,6 @@ function opImportItems(PDO $pdo, array $user, array $in): string {
             $bySku[normalizeSku($p['sku'])] = $p['id'];
             $byNameCat[mb_strtolower($p['name']) . '|' . mb_strtolower($p['category'])] = $p['id'];
         }
-        $occupied = array_fill_keys($pdo->query('SELECT `slot_code` FROM `slots` WHERE `qty` > 0')->fetchAll(PDO::FETCH_COLUMN), true);
-        $slotOrder = allSlotCodes($pdo);
-        $nextFree = 0;
         $created = 0;
         $renamedSkus = 0;
         $units = 0;
@@ -779,26 +559,12 @@ function opImportItems(PDO $pdo, array $user, array $in): string {
             if ($item['qty'] <= 0) continue;
             $units += $item['qty'];
 
-            $target = '';
-            if ($item['slotCode'] !== '' && in_array($item['slotCode'], $slotOrder, true) && empty($occupied[$item['slotCode']])) {
-                $target = $item['slotCode'];
-            } elseif ($autoAllocate) {
-                while ($nextFree < count($slotOrder) && !empty($occupied[$slotOrder[$nextFree]])) $nextFree++;
-                if ($nextFree < count($slotOrder)) $target = $slotOrder[$nextFree++];
-            }
-
-            if ($target !== '') {
-                $pdo->prepare('INSERT INTO `slots` (`slot_code`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, \'\', ?)')
-                    ->execute([$target, $productId, $item['qty'], date('Y-m-d'), $item['expiryDate'], $item['observations']]);
-                $occupied[$target] = true;
-            } else {
-                $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `observations`) VALUES (?, ?, ?, ?, ?, ?)')
-                    ->execute([newId('lot'), $productId, $item['qty'], date('Y-m-d'), $item['expiryDate'], $item['observations']]);
-            }
+            $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, \'\', ?)')
+                ->execute([newId('lot'), $productId, $item['qty'], date('Y-m-d'), $item['expiryDate'], $item['observations']]);
         }
 
         $total = count($clean);
-        logHistory($pdo, $user, 'ENTRADA', "Importação Planilha ({$total} itens)", 'GERAL', "{$units} unidades",
+        logHistory($pdo, $user, 'ENTRADA', "Importação Planilha ({$total} itens)", '-', "{$units} unidades",
             'Modo: ' . ($mode === 'replace' ? 'Substituição' : 'Mesclagem') . " • {$created} produtos novos");
 
         $msg = "{$total} itens importados com sucesso!";
@@ -831,57 +597,35 @@ function opBackupRestore(PDO $pdo, array $user, array $in): string {
         $products[$id] = ['f' => $f, 'photo' => cut((string)($p['photo'] ?? ''), 2000)];
     }
 
-    $customSlots = [];
-    foreach ((array)($b['customSlots'] ?? []) as $i => $cs) {
-        try {
-            $code  = strtoupper(inputString((array)$cs, 'code', 'Código', 16, true));
-            $label = inputString((array)$cs, 'label', 'Descrição', 128) ?: $code;
-        } catch (AppException $e) {
-            throw new AppException('Backup, posição extra ' . ($i + 1) . ': ' . $e->getMessage());
-        }
-        if (!preg_match(STORED_SLOT_REGEX, $code) || in_array($code, BASE_SLOT_CODES, true) || isset($customSlots[$code])) {
-            throw new AppException("Backup: posição extra {$code} inválida ou repetida.");
-        }
-        $customSlots[$code] = $label;
+    // Backups atuais trazem "lots". Os anteriores ao fim do mapa 2D trazem "unallocatedLots"
+    // e "slots" (saldo das posições): ambos viram lotes. "customSlots" é ignorado.
+    $sources = [];
+    foreach (array_values((array)($b['lots'] ?? $b['unallocatedLots'] ?? [])) as $i => $l) {
+        $sources[] = ['label' => 'lote ' . ($i + 1), 'data' => (array)$l, 'keepId' => true];
     }
-    $validCodes = array_merge(BASE_SLOT_CODES, array_keys($customSlots));
-
-    $slots = [];
     foreach ((array)($b['slots'] ?? []) as $code => $s) {
         if (!$s) continue;
-        $code = strtoupper((string)$code);
-        try {
-            if (!in_array($code, $validCodes, true)) throw new AppException('posição inexistente no mapa');
-            $slot = [
-                'productId'    => inputId((array)$s, 'productId', 'Produto'),
-                'qty'          => inputInt((array)$s, 'qty', 'Quantidade', 1, MAX_QTY),
-                'entryDate'    => inputDate((array)$s, 'entryDate', 'Entrada'),
-                'expiryDate'   => inputDate((array)$s, 'expiryDate', 'Validade'),
-                'lot'          => inputString((array)$s, 'lot', 'Lote', 64),
-                'observations' => inputString((array)$s, 'observations', 'Observações', 2000),
-            ];
-        } catch (AppException $e) {
-            throw new AppException("Backup, posição {$code}: " . $e->getMessage());
-        }
-        if (!isset($products[$slot['productId']])) throw new AppException("Backup, posição {$code}: produto inexistente.");
-        $slots[$code] = $slot;
+        $sources[] = ['label' => 'posição ' . cut((string)$code, 16), 'data' => (array)$s, 'keepId' => false];
     }
 
     $lots = [];
-    foreach ((array)($b['unallocatedLots'] ?? []) as $i => $l) {
+    foreach ($sources as $src) {
+        $l = $src['data'];
         try {
             $lot = [
-                'id'           => !empty($l['id']) ? inputId((array)$l, 'id', 'ID') : newId('lot'),
-                'productId'    => inputId((array)$l, 'productId', 'Produto'),
-                'qty'          => inputInt((array)$l, 'qty', 'Quantidade', 1, MAX_QTY),
-                'entryDate'    => inputDate((array)$l, 'entryDate', 'Entrada'),
-                'expiryDate'   => inputDate((array)$l, 'expiryDate', 'Validade'),
-                'observations' => inputString((array)$l, 'observations', 'Observações', 2000),
+                'id'           => $src['keepId'] && !empty($l['id']) ? inputId($l, 'id', 'ID') : newId('lot'),
+                'productId'    => inputId($l, 'productId', 'Produto'),
+                'qty'          => inputInt($l, 'qty', 'Quantidade', 1, MAX_QTY),
+                'entryDate'    => inputDate($l, 'entryDate', 'Entrada'),
+                'expiryDate'   => inputDate($l, 'expiryDate', 'Validade'),
+                'lot'          => inputString($l, 'lot', 'Lote', 64),
+                'observations' => inputString($l, 'observations', 'Observações', 2000),
             ];
         } catch (AppException $e) {
-            throw new AppException('Backup, lote ' . ($i + 1) . ': ' . $e->getMessage());
+            throw new AppException("Backup, {$src['label']}: " . $e->getMessage());
         }
-        if (!isset($products[$lot['productId']])) throw new AppException('Backup, lote ' . ($i + 1) . ': produto inexistente.');
+        if (!isset($products[$lot['productId']])) throw new AppException("Backup, {$src['label']}: produto inexistente.");
+        if (isset($lots[$lot['id']])) throw new AppException("Backup: o ID de lote {$lot['id']} aparece mais de uma vez.");
         $lots[$lot['id']] = $lot;
     }
 
@@ -896,19 +640,13 @@ function opBackupRestore(PDO $pdo, array $user, array $in): string {
         ];
     }
 
-    return runWrite($pdo, function () use ($pdo, $user, $products, $customSlots, $slots, $lots, $history) {
-        $pdo->exec('DELETE FROM `slots`');
+    return runWrite($pdo, function () use ($pdo, $user, $products, $lots, $history) {
         $pdo->exec('DELETE FROM `unallocated_lots`');
-        $pdo->exec('DELETE FROM `custom_slots`');
         $pdo->exec('DELETE FROM `products`');
 
         foreach ($products as $id => $p) insertProduct($pdo, $id, $p['f'], $p['photo']);
-        $stmt = $pdo->prepare('INSERT INTO `custom_slots` (`code`, `label`) VALUES (?, ?)');
-        foreach ($customSlots as $code => $label) $stmt->execute([$code, $label]);
-        $stmt = $pdo->prepare('INSERT INTO `slots` (`slot_code`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        foreach ($slots as $code => $s) $stmt->execute([$code, $s['productId'], $s['qty'], $s['entryDate'], $s['expiryDate'], $s['lot'], $s['observations']]);
-        $stmt = $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `observations`) VALUES (?, ?, ?, ?, ?, ?)');
-        foreach ($lots as $l) $stmt->execute([$l['id'], $l['productId'], $l['qty'], $l['entryDate'], $l['expiryDate'], $l['observations']]);
+        $stmt = $pdo->prepare('INSERT INTO `unallocated_lots` (`id`, `product_id`, `qty`, `entry_date`, `expiry_date`, `lot`, `observations`) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        foreach ($lots as $l) $stmt->execute([$l['id'], $l['productId'], $l['qty'], $l['entryDate'], $l['expiryDate'], $l['lot'], $l['observations']]);
         // Histórico do backup: registros já existentes são mantidos; autor original preservado (sem vínculo de ID)
         $stmt = $pdo->prepare('INSERT INTO `history` (`id`, `timestamp`, `type`, `product_name`, `slot_code`, `qty_text`, `note`, `username`) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `id` = `id`');
         foreach ($history as $h) $stmt->execute($h);
@@ -932,9 +670,7 @@ function opClearHistory(PDO $pdo, array $user): string {
 
 function opResetAll(PDO $pdo, array $user): string {
     return runWrite($pdo, function () use ($pdo, $user) {
-        $pdo->exec('DELETE FROM `slots`');
         $pdo->exec('DELETE FROM `unallocated_lots`');
-        $pdo->exec('DELETE FROM `custom_slots`');
         $pdo->exec('DELETE FROM `history`');
         $pdo->exec('DELETE FROM `products`');
         logHistory($pdo, $user, 'SISTEMA', 'Todos os dados do estoque', '-', '-', 'Banco de dados zerado pelo administrador');

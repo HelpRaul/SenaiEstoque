@@ -20,21 +20,16 @@ const READ_ACTIONS = ['health', 'get_all', 'me', 'list_users'];
 
 // Operações de estoque: ação => [função, somente admin?]
 const STOCK_OPERATIONS = [
-    'product_save'       => ['opProductSave', false],
-    'product_delete'     => ['opProductDelete', true],
-    'stock_allocate'     => ['opAllocate', false],
-    'stock_withdraw'     => ['opWithdraw', false],
-    'stock_transfer'     => ['opTransfer', false],
-    'slot_clear'         => ['opSlotClear', false],
-    'expiry_update'      => ['opExpiryUpdate', false],
-    'quick_adjust'       => ['opQuickAdjust', false],
-    'import_items'       => ['opImportItems', false], // modo "substituir" é verificado dentro da operação
-    'custom_slot_add'    => ['opCustomSlotAdd', true],
-    'custom_slot_remove' => ['opCustomSlotRemove', true],
-    'slots_reset_all'    => ['opSlotsResetAll', true],
-    'backup_restore'     => ['opBackupRestore', true],
-    'clear_history'      => ['opClearHistory', true],
-    'reset_all'          => ['opResetAll', true],
+    'product_save'   => ['opProductSave', false],
+    'product_delete' => ['opProductDelete', true],
+    'stock_entry'    => ['opStockEntry', false],
+    'stock_withdraw' => ['opWithdraw', false],
+    'expiry_update'  => ['opExpiryUpdate', false],
+    'quick_adjust'   => ['opQuickAdjust', false],
+    'import_items'   => ['opImportItems', false], // modo "substituir" é verificado dentro da operação
+    'backup_restore' => ['opBackupRestore', true],
+    'clear_history'  => ['opClearHistory', true],
+    'reset_all'      => ['opResetAll', true],
 ];
 
 // Ações de usuários restritas ao administrador

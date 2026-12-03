@@ -1,8 +1,11 @@
 <?php
 // Página principal protegida: exige sessão válida (senão redireciona para login.php)
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/schema.php';
 try {
     $currentUser = requirePageUser();
+    // Sessões abertas antes de uma atualização também recebem as migrações (ex.: fim do mapa 2D)
+    ensureSchema(getDbConnection());
 } catch (PDOException $e) {
     error_log('[senai-estoque] Falha de conexão ao abrir index.php: ' . $e->getMessage());
     header('Location: login.php');
@@ -30,7 +33,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         // Usuário da sessão (somente para exibição/ocultar botões — o servidor valida tudo)
         window.APP_USER = <?= json_encode($clientUser, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
     </script>
-    <title>SENAI 2D — Gestão de Estoque & Endereçamento</title>
+    <title>SENAI — Gestão de Estoque & Validades</title>
     <!-- Bibliotecas externas com versão fixa (+ SRI onde o CDN permite) -->
     <script src="https://cdn.tailwindcss.com/3.4.16"></script>
     <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js" integrity="sha384-ieG+IKD0d/ZPXyCBTMVAbqsQdns8QGJR/e26WMw7M4fkaI/rHcS/YIoi+ah9WGge" crossorigin="anonymous"></script>
@@ -54,17 +57,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         ::-webkit-scrollbar-track { background: #f1f5f9; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
         ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
-
-        @keyframes pulseHighlight {
-            0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(227, 6, 19, 0.65); }
-            50% { transform: scale(1.03); box-shadow: 0 0 0 8px rgba(227, 6, 19, 0); }
-        }
-        .slot-highlight {
-            animation: pulseHighlight 1.5s infinite;
-            z-index: 20;
-            outline: 3px solid #E30613;
-            outline-offset: 1px;
-        }
 
         /* Elementos exclusivos do administrador (a API também bloqueia as ações) */
         body.role-operador .admin-only { display: none !important; }
@@ -99,11 +91,8 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         </svg>
                     </div>
                     <div class="border-l border-white/20 pl-3 min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h1 class="text-sm sm:text-base font-extrabold text-white tracking-tight truncate">Controle de Estoque e Validades</h1>
-                            <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white/10 text-sky-200 border border-white/15 shrink-0">2D</span>
-                        </div>
-                        <p class="hidden md:block text-[11px] text-slate-300 truncate">Gestão de Insumos, Endereçamento Virtual & Monitoramento de Lotes</p>
+                        <h1 class="text-sm sm:text-base font-extrabold text-white tracking-tight truncate">Controle de Estoque e Validades</h1>
+                        <p class="hidden md:block text-[11px] text-slate-300 truncate">Gestão de Insumos & Monitoramento de Lotes</p>
                     </div>
                 </div>
 
@@ -117,9 +106,9 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         <i data-lucide="plus-circle" class="w-4 h-4 text-sky-300"></i>
                         <span>+ Produto</span>
                     </button>
-                    <button onclick="openAllocateModal()" class="bg-[#E30613] hover:bg-[#C80510] text-white text-xs font-bold px-3.5 py-2 rounded-lg shadow-sm transition-colors flex items-center gap-1.5">
+                    <button onclick="openEntryModal()" class="bg-[#E30613] hover:bg-[#C80510] text-white text-xs font-bold px-3.5 py-2 rounded-lg shadow-sm transition-colors flex items-center gap-1.5">
                         <i data-lucide="plus" class="w-4 h-4"></i>
-                        <span>+ Item</span>
+                        <span>+ Entrada</span>
                     </button>
                     <div class="hidden lg:flex items-center gap-1.5 pl-1.5 border-l border-white/15">
                         <button onclick="exportCSV()" title="Exportar Planilha CSV" class="p-2 rounded-lg bg-[#183B66] hover:bg-[#1F497D] border border-white/15 text-slate-200 hover:text-white transition-colors">
@@ -173,14 +162,10 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
 
             <!-- Linha Inferior: Barra de Navegação que Ocupa 100% da Largura do Header -->
             <div class="py-2">
-                <nav class="w-full bg-[#091B33] p-1 rounded-xl border border-white/10 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <nav class="w-full bg-[#091B33] p-1 rounded-xl border border-white/10 grid grid-cols-3 gap-1.5">
                     <button onclick="switchTab('dashboard')" id="tab-dashboard" class="nav-btn w-full px-3 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 bg-white text-[#0F294A] shadow-sm whitespace-nowrap">
                         <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i>
                         <span class="truncate">Resumo Geral</span>
-                    </button>
-                    <button onclick="switchTab('map')" id="tab-map" class="nav-btn w-full px-3 py-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition-all flex items-center justify-center gap-2 whitespace-nowrap">
-                        <i data-lucide="map" class="w-4 h-4 shrink-0"></i>
-                        <span class="truncate">Mapa 2D (Virtual)</span>
                     </button>
                     <button onclick="switchTab('catalog')" id="tab-catalog" class="nav-btn w-full px-3 py-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition-all flex items-center justify-center gap-2 whitespace-nowrap">
                         <i data-lucide="package" class="w-4 h-4 shrink-0"></i>
@@ -291,7 +276,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         <i data-lucide="filter" class="w-3.5 h-3.5 text-slate-300 group-hover:text-[#E30613] transition-colors"></i>
                     </div>
                     <p id="kpi-low-count" class="text-2xl sm:text-3xl font-extrabold text-[#E30613] mt-1">0</p>
-                    <span id="kpi-occupancy-sub" class="text-[11px] text-slate-500 mt-1 block">0% mapa (0/15)</span>
+                    <span class="text-[11px] text-slate-500 mt-1 block">Abaixo do mínimo</span>
                 </button>
             </div>
 
@@ -306,22 +291,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                             <h2 class="text-xs font-extrabold uppercase tracking-wider">Segmentador</h2>
                         </div>
                         <button onclick="resetDashboardFilters()" class="text-[11px] font-bold text-[#E30613] hover:underline">Limpar</button>
-                    </div>
-
-                    <div>
-                        <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Área / Setor do Mapa</label>
-                        <select id="slicer-zone" onchange="renderDashboard()" class="w-full text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
-                            <option value="all">Todas as Posições</option>
-                            <option value="M">Estante Madeira (M1–M3)</option>
-                            <option value="G">Gaveteiro Baixo (G1)</option>
-                            <option value="E">Estante Aço Esquerda (E1–E2)</option>
-                            <option value="C">Módulo de Canto (C1)</option>
-                            <option value="F">Estante Aço Fundo (F1–F2)</option>
-                            <option value="I">Ilha Central (I1)</option>
-                            <option value="P">Área de Palete (P1)</option>
-                            <option value="D">Estante Aço Direita (D1–D3)</option>
-                            <option value="A">Armário Fechado (A1)</option>
-                        </select>
                     </div>
 
                     <div>
@@ -392,7 +361,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div class="relative flex-1">
                                 <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-                                <input type="text" id="dash-search" oninput="renderDashboard()" placeholder="Buscar produto, SKU, posição ou validade..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
+                                <input type="text" id="dash-search" oninput="renderDashboard()" placeholder="Buscar produto, SKU, lote ou validade..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <select id="dash-sort" onchange="renderDashboard()" class="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
@@ -422,7 +391,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <thead>
                                     <tr class="bg-[#0F294A] text-white text-[11px] font-bold uppercase tracking-wider">
                                         <th class="py-3.5 px-4 text-left">Produto</th>
-                                        <th class="py-3.5 px-4 text-left">Posição</th>
+                                        <th class="py-3.5 px-4 text-left">Lotes</th>
                                         <th class="py-3.5 px-4 text-center">Validade</th>
                                         <th class="py-3.5 px-4 text-center">Dias Restantes</th>
                                         <th class="py-3.5 px-4 text-center">Status</th>
@@ -471,7 +440,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <thead>
                                     <tr class="bg-[#0F294A] text-white text-[11px] font-bold uppercase tracking-wider">
                                         <th class="py-3 px-4">Produto</th>
-                                        <th class="py-3 px-4">Localização</th>
+                                        <th class="py-3 px-4">Lotes</th>
                                         <th class="py-3 px-4">Estoque Atual</th>
                                         <th class="py-3 px-4">Estoque Mínimo</th>
                                         <th class="py-3 px-4">Situação</th>
@@ -502,116 +471,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         </div>
                     </div>
                 </div>
-            </div>
-        </section>
-
-        <!-- =====================================================================
-             ABA 2: MAPA 2D INTERATIVO (PLANTA BAIXA VISTA DE CIMA)
-             ===================================================================== -->
-        <section id="view-map" class="hidden space-y-5">
-            <!-- Barra de Pesquisa & Filtros do Mapa -->
-            <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-2.5 flex-1">
-                    <div class="relative flex-1 min-w-[210px]">
-                        <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-                        <input type="text" id="map-search" oninput="renderMap()" placeholder="Localizar posição (ex: M1, P1) ou produto no mapa..." class="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg pl-10 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
-                    </div>
-                    <select id="map-category-filter" onchange="renderMap()" class="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-slate-700">
-                        <option value="all">Todas Categorias</option>
-                    </select>
-                    <select id="map-expiry-filter" onchange="renderMap()" class="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-slate-700">
-                        <option value="all">Todos os Status</option>
-                        <option value="free">Posições Livres</option>
-                        <option value="expired">Vencidos (Vermelho)</option>
-                        <option value="urgent">Próx. 15 dias (Laranja)</option>
-                        <option value="warning">Próx. 30 dias (Amarelo)</option>
-                        <option value="ok">Longe de vencer (Verde)</option>
-                        <option value="none">Sem validade (Cinza)</option>
-                    </select>
-                    <button id="btn-reset-map-filters" onclick="resetMapFilters()" class="hidden text-xs font-bold text-[#E30613] hover:underline px-2">
-                        Limpar Filtro
-                    </button>
-                </div>
-
-                <div class="flex items-center gap-2.5 shrink-0">
-                    <span class="text-xs font-semibold text-slate-500">Ocupação: <strong id="map-occupied-pill" class="text-[#0F294A]">0 / 15</strong></span>
-                    <button onclick="openLayoutConfigModal()" class="admin-only px-3 py-2 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 flex items-center gap-1.5">
-                        <i data-lucide="settings-2" class="w-3.5 h-3.5"></i>
-                        <span>+ Posição Extra</span>
-                    </button>
-                </div>
-            </div>
-
-            <!-- Planta Baixa 2D + Painel Inspetor Lateral -->
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <!-- Planta Baixa 2D Vista de Cima -->
-                <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-2xs">
-                    <div class="flex items-center justify-between mb-4">
-                        <div>
-                            <h2 class="text-sm font-extrabold text-[#0F294A] uppercase tracking-wider">Planta Baixa 2D — Vista Superior do Almoxarifado</h2>
-                            <p class="text-xs text-slate-500">Clique sobre qualquer estante, armário ou palete para consultar, alocar ou dar baixa.</p>
-                        </div>
-                        <span class="text-[11px] font-bold px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 border border-slate-200">Escala Esquemática</span>
-                    </div>
-
-                    <!-- Sala Delimitada (Planta Baixa) -->
-                    <div class="relative bg-slate-100/90 border-4 border-slate-700 rounded-2xl p-4 sm:p-5 space-y-4">
-                        <!-- Parede do Fundo -->
-                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pb-3 border-b-2 border-dashed border-slate-300">
-                            <div class="flex-1">
-                                <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1.5">Parede do Fundo</span>
-                                <div id="zone-back-slots" class="grid grid-cols-3 gap-2.5"></div>
-                            </div>
-                            <div class="sm:w-28 bg-slate-800 text-white rounded-xl p-2.5 text-center flex flex-col items-center justify-center shrink-0">
-                                <i data-lucide="door-open" class="w-4 h-4 text-amber-300 mb-0.5"></i>
-                                <span class="text-[10px] font-extrabold uppercase tracking-wider">Porta</span>
-                            </div>
-                        </div>
-
-                        <!-- Corpo Central da Sala: Parede Esquerda | Centro | Parede Direita -->
-                        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-                            <!-- Parede Esquerda -->
-                            <div class="md:col-span-4 bg-amber-50/60 border border-amber-200/80 rounded-xl p-2.5 space-y-2">
-                                <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 block">Parede Esquerda (Madeira & Aço)</span>
-                                <div id="zone-left-slots" class="space-y-2"></div>
-                            </div>
-
-                            <!-- Corredor & Ilha Central -->
-                            <div class="md:col-span-4 flex flex-col justify-between bg-white/70 border border-slate-200 rounded-xl p-3 space-y-3">
-                                <div class="text-center">
-                                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Corredor & Ilha Central</span>
-                                </div>
-                                <div id="zone-center-slots" class="space-y-3 my-auto"></div>
-                                <div class="text-center pt-2 border-t border-dashed border-slate-200">
-                                    <span class="text-[10px] font-semibold text-slate-400">Área de Circulação</span>
-                                </div>
-                            </div>
-
-                            <!-- Parede Direita -->
-                            <div class="md:col-span-4 bg-sky-50/60 border border-sky-200/80 rounded-xl p-2.5 space-y-2 flex flex-col justify-between">
-                                <div class="space-y-2">
-                                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-900 block">Parede Direita (Aço & Armário)</span>
-                                    <div id="zone-right-slots" class="space-y-2"></div>
-                                </div>
-                                <div class="mt-2 bg-sky-600 text-white rounded-lg py-1.5 px-3 text-center flex items-center justify-center gap-1.5">
-                                    <i data-lucide="sun" class="w-3.5 h-3.5 text-yellow-200"></i>
-                                    <span class="text-[10px] font-extrabold uppercase tracking-wider">Janela / Iluminação Natural</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Posições Extras (se cadastradas) -->
-                        <div id="zone-custom-wrapper" class="hidden pt-3 border-t-2 border-dashed border-slate-300 space-y-2">
-                            <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">Posições Adicionais</span>
-                            <div id="zone-custom-slots" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Painel Lateral Inspetor da Posição Selecionada -->
-                <aside class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs sticky top-24">
-                    <div id="map-inspector"></div>
-                </aside>
             </div>
         </section>
 
@@ -664,14 +523,14 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 <div class="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                         <h2 class="text-sm font-extrabold text-slate-900">Auditoria & Registro de Movimentações</h2>
-                        <p class="text-xs text-slate-500">Todas as entradas, saídas, transferências e ajustes de validade registrados.</p>
+                        <p class="text-xs text-slate-500">Todas as entradas, saídas e ajustes de validade registrados.</p>
                     </div>
                     <div class="flex items-center gap-2">
                         <select id="history-type-filter" onchange="renderHistory()" class="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700">
                             <option value="all">Todos os Tipos</option>
                             <option value="ENTRADA">Entradas</option>
                             <option value="SAIDA">Saídas / Baixas</option>
-                            <option value="TRANSFERENCIA">Transferências</option>
+                            <option value="TRANSFERENCIA">Transferências (mapa 2D, antigas)</option>
                             <option value="VALIDADE">Ajustes de Validade</option>
                             <option value="CADASTRO">Cadastros de Produto</option>
                             <option value="EDICAO">Edições de Produto</option>
@@ -690,7 +549,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <th class="py-3 px-4">Data / Hora</th>
                                 <th class="py-3 px-4">Operação</th>
                                 <th class="py-3 px-4">Produto</th>
-                                <th class="py-3 px-4">Posição</th>
+                                <th class="py-3 px-4">Lote / Local</th>
                                 <th class="py-3 px-4">Quantidade</th>
                                 <th class="py-3 px-4">Observação</th>
                                 <th class="py-3 px-4">Usuário</th>
@@ -878,46 +737,43 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         </div>
     </div>
 
-    <!-- MODAL 2: ALOCAR ITEM NO MAPA 2D -->
-    <div id="modal-allocate" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <!-- MODAL 2: REGISTRAR ENTRADA (NOVO LOTE) -->
+    <div id="modal-entry" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
         <div class="bg-white rounded-xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
             <div class="bg-[#0F294A] border-b-2 border-[#E30613] px-5 py-4 text-white flex items-center justify-between">
-                <h3 class="text-sm font-extrabold">Alocar / Adicionar Item no Estoque 2D</h3>
-                <button onclick="closeModal('modal-allocate')" class="text-white/80 hover:text-white">
+                <h3 class="text-sm font-extrabold">Registrar Entrada no Estoque</h3>
+                <button onclick="closeModal('modal-entry')" class="text-white/80 hover:text-white">
                     <i data-lucide="x" class="w-5 h-5"></i>
                 </button>
             </div>
-            <form onsubmit="saveAllocateForm(event)" class="p-5 space-y-4">
+            <form onsubmit="saveEntryForm(event)" class="p-5 space-y-4">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div class="sm:col-span-2">
                         <label class="block text-xs font-bold text-slate-700 mb-1">Produto *</label>
-                        <select id="alloc-product" onchange="onAllocateProductChange()" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block text-xs font-bold text-slate-700 mb-1">Posição no Mapa 2D *</label>
-                        <select id="alloc-slot" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+                        <select id="entry-product" onchange="onEntryProductChange()" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-slate-700 mb-1">Quantidade *</label>
-                        <input type="number" id="alloc-qty" required min="1" value="1" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <input type="number" id="entry-qty" required min="1" value="1" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-slate-700 mb-1">Data de Entrada *</label>
-                        <input type="date" id="alloc-entry" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <input type="date" id="entry-date" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-slate-700 mb-1">Data de Validade *</label>
-                        <input type="date" id="alloc-expiry" oninput="updateAllocateExpiryPreview()" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                        <span id="alloc-expiry-preview" class="text-[10px] font-bold text-indigo-600 mt-1 block"></span>
+                        <input type="date" id="entry-expiry" oninput="updateEntryExpiryPreview()" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <span id="entry-expiry-preview" class="text-[10px] font-bold text-indigo-600 mt-1 block"></span>
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-slate-700 mb-1">Lote / Observação (Opcional)</label>
-                        <input type="text" id="alloc-lot" placeholder="Ex: Lote 2026-A" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Nº do Lote (Opcional)</label>
+                        <input type="text" id="entry-lot" maxlength="64" placeholder="Ex: Lote 2026-A" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
                     </div>
                 </div>
+                <p class="text-[11px] text-slate-500">Se já existir um lote deste produto com a mesma validade e o mesmo número, a quantidade é somada a ele.</p>
                 <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                    <button type="button" onclick="closeModal('modal-allocate')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700">Cancelar</button>
-                    <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-[#E30613] hover:bg-[#C80510] text-white shadow-sm">Confirmar Alocação</button>
+                    <button type="button" onclick="closeModal('modal-entry')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700">Cancelar</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-[#E30613] hover:bg-[#C80510] text-white shadow-sm">Confirmar Entrada</button>
                 </div>
             </form>
         </div>
@@ -933,10 +789,15 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 </button>
             </div>
             <form onsubmit="saveWithdrawForm(event)" class="p-5 space-y-4">
-                <input type="hidden" id="withdraw-slot">
-                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                    <p class="font-bold text-slate-900" id="withdraw-info-title">Produto</p>
-                    <p class="text-slate-500 mt-0.5" id="withdraw-info-sub">Saldo atual: 0</p>
+                <input type="hidden" id="withdraw-lot">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="font-bold text-slate-900" id="withdraw-info-title">Produto</p>
+                        <p class="text-slate-500 mt-0.5" id="withdraw-info-sub">Saldo atual: 0</p>
+                    </div>
+                    <button type="button" onclick="editWithdrawLotExpiry()" class="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white hover:bg-indigo-50 text-indigo-600 border border-slate-200">
+                        Alterar validade
+                    </button>
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Quantidade a Retirar *</label>
@@ -949,37 +810,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
                     <button type="button" onclick="closeModal('modal-withdraw')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700">Cancelar</button>
                     <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm">Confirmar Baixa</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- MODAL 4: TRANSFERIR ENTRE POSIÇÕES -->
-    <div id="modal-transfer" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-        <div class="bg-white rounded-xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
-            <div class="bg-[#0F294A] border-b-2 border-[#E30613] px-5 py-4 text-white flex items-center justify-between">
-                <h3 class="text-sm font-extrabold">Transferir de Posição no Mapa</h3>
-                <button onclick="closeModal('modal-transfer')" class="text-white/80 hover:text-white">
-                    <i data-lucide="x" class="w-5 h-5"></i>
-                </button>
-            </div>
-            <form onsubmit="saveTransferForm(event)" class="p-5 space-y-4">
-                <input type="hidden" id="transfer-from-slot">
-                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                    <p class="font-bold text-slate-900" id="transfer-info-title">Origem</p>
-                    <p class="text-slate-500 mt-0.5" id="transfer-info-sub">Disponível: 0</p>
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">Posição de Destino *</label>
-                    <select id="transfer-to-slot" required class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">Quantidade a Transferir *</label>
-                    <input type="number" id="transfer-qty" required min="1" value="1" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                </div>
-                <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                    <button type="button" onclick="closeModal('modal-transfer')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700">Cancelar</button>
-                    <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">Transferir</button>
                 </div>
             </form>
         </div>
@@ -1007,37 +837,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm">Salvar Validade</button>
                 </div>
             </form>
-        </div>
-    </div>
-
-    <!-- MODAL 6: CONFIGURAR POSIÇÕES EXTRAS DA PLANTA 2D -->
-    <div id="modal-layout-config" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-        <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
-            <div class="bg-[#0F294A] border-b-2 border-[#E30613] px-5 py-4 text-white flex items-center justify-between">
-                <h3 class="text-sm font-extrabold">Configurar Posições Extras no Mapa 2D</h3>
-                <button onclick="closeModal('modal-layout-config')" class="text-white/80 hover:text-white">
-                    <i data-lucide="x" class="w-5 h-5"></i>
-                </button>
-            </div>
-            <div class="p-5 space-y-4">
-                <p class="text-xs text-slate-600">As 15 posições originais do vídeo já estão mapeadas. Caso precise, adicione novas prateleiras ou paletes abaixo:</p>
-                <form onsubmit="addCustomSlot(event)" class="flex gap-2">
-                    <input type="text" id="new-custom-slot-code" required maxlength="6" placeholder="Cód (Ex: P2)" class="w-24 text-xs font-bold uppercase bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
-                    <input type="text" id="new-custom-slot-label" required placeholder="Descrição (Ex: Palete Extra)" class="flex-1 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#0F294A]">
-                    <button type="submit" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white">+ Criar</button>
-                </form>
-
-                <div id="custom-slots-list" class="space-y-1.5 max-h-40 overflow-y-auto"></div>
-
-                <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <button type="button" onclick="confirmResetAllSlots()" class="text-xs font-bold text-rose-600 hover:underline">
-                        Esvaziar todas as posições 2D
-                    </button>
-                    <button type="button" onclick="closeModal('modal-layout-config')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700">
-                        Fechar
-                    </button>
-                </div>
-            </div>
         </div>
     </div>
 
@@ -1075,7 +874,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             <form onsubmit="executeSpreadsheetImport(event)" class="p-5 space-y-4 overflow-y-auto">
                 <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-600 space-y-2">
                     <p class="font-bold text-slate-800">Importação Inteligente de Planilhas:</p>
-                    <p>O sistema identifica automaticamente as <strong>abas/categorias</strong>, <strong>colunas de cabeçalho</strong> (Produto, Validade, Quantidade, Unidade, Observações, Posição) e datas nos formatos <code class="bg-white px-1 rounded border border-slate-200">MM/AAAA</code> (ex: 01/2027) ou <code class="bg-white px-1 rounded border border-slate-200">DD/MM/AAAA</code>.</p>
+                    <p>O sistema identifica automaticamente as <strong>abas/categorias</strong>, <strong>colunas de cabeçalho</strong> (Produto, Validade, Quantidade, Unidade, Observações) e datas nos formatos <code class="bg-white px-1 rounded border border-slate-200">MM/AAAA</code> (ex: 01/2027) ou <code class="bg-white px-1 rounded border border-slate-200">DD/MM/AAAA</code>.</p>
                     <div class="pt-1 flex flex-wrap items-center gap-3">
                         <label class="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F294A] hover:bg-[#183B66] text-white font-bold cursor-pointer transition-colors shadow-2xs">
                             <i data-lucide="folder-open" class="w-4 h-4 text-amber-300"></i>
@@ -1108,7 +907,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <tr class="bg-[#0F294A] text-white">
                                     <th class="py-1.5 px-2.5">Produto</th>
                                     <th class="py-1.5 px-2.5">Categoria</th>
-                                    <th class="py-1.5 px-2.5">Posição</th>
                                     <th class="py-1.5 px-2.5">Validade</th>
                                     <th class="py-1.5 px-2.5">Qtd</th>
                                     <th class="py-1.5 px-2.5">Observações</th>
@@ -1126,14 +924,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     <textarea id="import-raw-text" rows="4" oninput="previewSpreadsheetImport()" placeholder="Cole aqui as linhas da planilha ou selecione o arquivo .xlsx acima..." class="w-full text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"></textarea>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <label class="flex items-start gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
-                        <input type="checkbox" id="import-auto-allocate" class="mt-0.5 rounded text-[#0F294A] focus:ring-[#0F294A]">
-                        <div>
-                            <span class="font-bold text-slate-800 block">Distribuir automaticamente nas 15 posições 2D</span>
-                            <span class="text-[11px] text-slate-500">Os demais itens ficam salvos no Estoque Geral prontos para endereçar depois.</span>
-                        </div>
-                    </label>
+                <div class="text-xs">
                     <div class="p-3 rounded-xl border border-slate-200 bg-slate-50">
                         <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Modo de Importação</label>
                         <select id="import-mode" class="w-full text-xs font-bold bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800">
@@ -1239,8 +1030,8 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     <div id="users-list" class="space-y-2" aria-live="polite"></div>
                 </div>
                 <div class="text-xs text-slate-600 rounded-xl border border-slate-200 p-3 space-y-1">
-                    <p><strong>Administrador:</strong> tudo do operador + excluir produtos, posições extras do mapa, limpar histórico/dados, restaurar backup e gerenciar usuários.</p>
-                    <p><strong>Operador:</strong> cadastrar/editar produtos, entradas, saídas, transferências, validades, importação (modo mesclar) e exportações.</p>
+                    <p><strong>Administrador:</strong> tudo do operador + excluir produtos, limpar histórico/dados, restaurar backup e gerenciar usuários.</p>
+                    <p><strong>Operador:</strong> cadastrar/editar produtos, entradas, saídas, validades, importação (modo mesclar) e exportações.</p>
                 </div>
             </div>
         </div>
@@ -1306,43 +1097,13 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             return `https://placehold.co/96x96/0F294A/FFFFFF?text=${initials}`;
         }
 
-        // Definição estrutural das 15 posições da planta baixa vista de cima
-        const BASE_FLOORPLAN = {
-            left: [
-                { code: 'M1', label: 'Estante Madeira — Módulo 1' },
-                { code: 'M2', label: 'Estante Madeira — Módulo 2' },
-                { code: 'M3', label: 'Estante Madeira — Módulo 3' },
-                { code: 'G1', label: 'Gaveteiro Baixo' },
-                { code: 'E1', label: 'Estante Aço Esquerda — Módulo 1' },
-                { code: 'E2', label: 'Estante Aço Esquerda — Módulo 2' }
-            ],
-            back: [
-                { code: 'C1', label: 'Módulo de Canto' },
-                { code: 'F1', label: 'Estante Aço Fundo — Módulo 1' },
-                { code: 'F2', label: 'Estante Aço Fundo — Módulo 2' }
-            ],
-            center: [
-                { code: 'I1', label: 'Ilha Central (Piso)' },
-                { code: 'P1', label: 'Área de Palete (Janela)' }
-            ],
-            right: [
-                { code: 'D1', label: 'Estante Aço Direita — Módulo 1' },
-                { code: 'D2', label: 'Estante Aço Direita — Módulo 2' },
-                { code: 'D3', label: 'Estante Aço Direita — Módulo 3' },
-                { code: 'A1', label: 'Armário Fechado 2 Portas' }
-            ]
-        };
-
         const defaultState = {
             products: [],
-            slots: {},
-            unallocatedLots: [],
-            customSlots: [],
+            lots: [],
             history: []
         };
 
         let appState = JSON.parse(JSON.stringify(defaultState));
-        let selectedSlotCode = 'M1';
         let dashboardSlicerStatus = 'all';
         let dashboardSubView = 'overview';
         let dashboardViewMode = 'table';
@@ -1448,9 +1209,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
 
         function applyServerData(data) {
             appState.products = Array.isArray(data.products) ? data.products : [];
-            appState.slots = (data.slots && typeof data.slots === 'object') ? data.slots : {};
-            appState.unallocatedLots = Array.isArray(data.unallocatedLots) ? data.unallocatedLots : [];
-            appState.customSlots = Array.isArray(data.customSlots) ? data.customSlots : [];
+            appState.lots = Array.isArray(data.lots) ? data.lots : [];
             appState.history = Array.isArray(data.history) ? data.history : [];
         }
 
@@ -1585,16 +1344,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             }
         }
 
-        function getAllSlotDefinitions() {
-            return [
-                ...BASE_FLOORPLAN.left,
-                ...BASE_FLOORPLAN.back,
-                ...BASE_FLOORPLAN.center,
-                ...BASE_FLOORPLAN.right,
-                ...appState.customSlots
-            ];
-        }
-
         function getDaysUntilExpiry(expiryStr) {
             if (!expiryStr) return 99999;
             const today = new Date();
@@ -1616,9 +1365,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     label: 'Sem validade',
                     daysLabel: 'Sem validade',
                     shortLabel: 'Sem validade',
-                    slotBg: 'bg-slate-600 border-slate-800 hover:bg-slate-700 shadow-sm',
-                    slotTextMain: 'text-white',
-                    slotTextSub: 'text-slate-200',
                     badgeClass: 'bg-slate-700 text-white shadow-2xs font-bold',
                     textClass: 'text-slate-700 font-bold',
                     rowClass: 'bg-slate-100 hover:bg-slate-200/90 border-l-[6px] border-l-slate-400'
@@ -1632,9 +1378,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     label: 'Sem validade',
                     daysLabel: 'Sem validade',
                     shortLabel: 'Sem validade',
-                    slotBg: 'bg-slate-600 border-slate-800 hover:bg-slate-700 shadow-sm',
-                    slotTextMain: 'text-white',
-                    slotTextSub: 'text-slate-200',
                     badgeClass: 'bg-slate-700 text-white shadow-2xs font-bold',
                     textClass: 'text-slate-700 font-bold',
                     rowClass: 'bg-slate-100 hover:bg-slate-200/90 border-l-[6px] border-l-slate-400'
@@ -1647,9 +1390,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     label: 'Vencido',
                     daysLabel: `Vencido há ${Math.abs(days)}d`,
                     shortLabel: 'Vencido',
-                    slotBg: 'bg-[#DC2626] border-red-900 hover:bg-red-700 shadow-sm',
-                    slotTextMain: 'text-white',
-                    slotTextSub: 'text-red-100',
                     badgeClass: 'bg-[#DC2626] text-white shadow-2xs font-extrabold',
                     textClass: 'text-[#DC2626] font-extrabold',
                     rowClass: 'bg-red-100 hover:bg-red-200/90 border-l-[6px] border-l-[#DC2626]'
@@ -1662,9 +1402,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     label: 'Próx. 15 dias',
                     daysLabel: days === 0 ? 'Vence hoje' : `${days} ${days === 1 ? 'dia' : 'dias'}`,
                     shortLabel: 'Próx. 15 dias',
-                    slotBg: 'bg-[#D9530F] border-orange-900 hover:bg-orange-700 shadow-sm',
-                    slotTextMain: 'text-white',
-                    slotTextSub: 'text-orange-100',
                     badgeClass: 'bg-[#D9530F] text-white shadow-2xs font-extrabold',
                     textClass: 'text-[#C2410C] font-extrabold',
                     rowClass: 'bg-orange-100 hover:bg-orange-200/90 border-l-[6px] border-l-[#D9530F]'
@@ -1677,9 +1414,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     label: 'Próx. 30 dias',
                     daysLabel: `${days} dias`,
                     shortLabel: 'Próx. 30 dias',
-                    slotBg: 'bg-[#FACC15] border-yellow-600 hover:bg-yellow-500 shadow-sm',
-                    slotTextMain: 'text-slate-950',
-                    slotTextSub: 'text-slate-800',
                     badgeClass: 'bg-[#FACC15] text-slate-950 shadow-2xs font-extrabold border border-amber-400',
                     textClass: 'text-amber-900 font-extrabold',
                     rowClass: 'bg-amber-100 hover:bg-amber-200/90 border-l-[6px] border-l-[#FACC15]'
@@ -1691,9 +1425,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 label: 'Longe de vencer',
                 daysLabel: `${days} dias`,
                 shortLabel: 'Longe de vencer',
-                slotBg: 'bg-[#16A34A] border-emerald-900 hover:bg-emerald-700 shadow-sm',
-                slotTextMain: 'text-white',
-                slotTextSub: 'text-emerald-100',
                 badgeClass: 'bg-[#16A34A] text-white shadow-2xs font-extrabold',
                 textClass: 'text-[#15803D] font-extrabold',
                 rowClass: 'bg-emerald-100/90 hover:bg-emerald-200/85 border-l-[6px] border-l-[#16A34A]'
@@ -1732,7 +1463,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         }
 
         function switchTab(tabName) {
-            ['dashboard', 'map', 'catalog', 'history'].forEach(t => {
+            ['dashboard', 'catalog', 'history'].forEach(t => {
                 const view = document.getElementById(`view-${t}`);
                 const btn = document.getElementById(`tab-${t}`);
                 if (!view || !btn) return;
@@ -1745,11 +1476,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 }
             });
             renderAll();
-        }
-
-        function jumpToMapSlot(slotCode) {
-            selectedSlotCode = slotCode;
-            switchTab('map');
         }
 
         function openModal(id) {
@@ -1777,11 +1503,15 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             openModal('modal-confirm');
         }
 
-        /** Saldo total do produto (posições do mapa + Estoque Geral). */
+        /** Saldo total do produto (soma dos lotes). */
         function getProductBalance(productId) {
-            const inSlots = Object.values(appState.slots).filter(s => s?.productId === productId).reduce((sum, s) => sum + (s.qty || 0), 0);
-            const inLots = (appState.unallocatedLots || []).filter(u => u.productId === productId).reduce((sum, u) => sum + (u.qty || 0), 0);
-            return inSlots + inLots;
+            return appState.lots.filter(l => l.productId === productId).reduce((sum, l) => sum + (l.qty || 0), 0);
+        }
+
+        /** Nome curto do lote para chips e listas: número do lote, ou a validade. */
+        function lotLabel(lot) {
+            if (lot.lot) return lot.lot;
+            return lot.expiryDate ? `Val. ${formatDateBR(lot.expiryDate)}` : 'Sem lote';
         }
 
         /** Ajuste rápido ±1 (a saída segue FEFO no servidor). */
@@ -1915,7 +1645,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         }
 
         function resetDashboardFilters() {
-            document.getElementById('slicer-zone').value = 'all';
             document.getElementById('slicer-category').value = 'all';
             document.getElementById('dash-search').value = '';
             const dashSort = document.getElementById('dash-sort');
@@ -1955,7 +1684,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         }
 
         function renderDashboard() {
-            const zoneFilter = document.getElementById('slicer-zone').value;
             const catSelect = document.getElementById('slicer-category');
             const currentCat = catSelect.value;
 
@@ -1966,45 +1694,23 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             const catFilter = catSelect.value;
 
             const searchQuery = (document.getElementById('dash-search').value || '').toLowerCase().trim();
-            const allSlotDefs = getAllSlotDefinitions();
 
-            // Coleta todos os lotes alocados no Mapa 2D e lotes do Estoque Geral
+            // Coleta todos os lotes com saldo
             const activeLots = [];
-            Object.entries(appState.slots).forEach(([slotCode, slot]) => {
-                if (!slot || !slot.productId || slot.qty <= 0) return;
-                if (zoneFilter !== 'all' && !slotCode.startsWith(zoneFilter)) return;
-                const prod = appState.products.find(p => p.id === slot.productId);
+            appState.lots.forEach(lot => {
+                if (!lot || !lot.productId || lot.qty <= 0) return;
+                const prod = appState.products.find(p => p.id === lot.productId);
                 if (!prod) return;
                 if (catFilter !== 'all' && prod.category !== catFilter) return;
-                const status = getExpiryStatus(slot.expiryDate);
+                const status = getExpiryStatus(lot.expiryDate);
                 activeLots.push({
-                    source: 'slot',
-                    slotCode,
-                    slot,
+                    lot,
+                    label: lotLabel(lot),
                     prod,
                     status,
                     days: status.days
                 });
             });
-
-            if (zoneFilter === 'all') {
-                (appState.unallocatedLots || []).forEach(uLot => {
-                    if (!uLot || !uLot.productId || uLot.qty <= 0) return;
-                    const prod = appState.products.find(p => p.id === uLot.productId);
-                    if (!prod) return;
-                    if (catFilter !== 'all' && prod.category !== catFilter) return;
-                    const status = getExpiryStatus(uLot.expiryDate);
-                    activeLots.push({
-                        source: 'unallocated',
-                        lotId: uLot.id,
-                        slotCode: 'Geral',
-                        slot: uLot,
-                        prod,
-                        status,
-                        days: status.days
-                    });
-                });
-            }
 
             // Consolida por produto
             const consolidated = appState.products
@@ -2013,7 +1719,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     const lots = activeLots
                         .filter(l => l.prod.id === prod.id)
                         .sort((a, b) => a.days - b.days);
-                    const totalQty = lots.reduce((sum, l) => sum + l.slot.qty, 0);
+                    const totalQty = lots.reduce((sum, l) => sum + l.lot.qty, 0);
                     const nearestLot = lots[0] || null;
                     const expiryStatus = nearestLot
                         ? nearestLot.status
@@ -2034,8 +1740,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         isEmpty,
                         isLow
                     };
-                })
-                .filter(item => zoneFilter === 'all' || item.lots.length > 0);
+                });
 
             // Atualiza contadores do Segmentador
             document.getElementById('slicer-count-all').textContent = consolidated.length;
@@ -2047,15 +1752,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             document.getElementById('slicer-count-low').textContent = consolidated.filter(i => i.isEmpty || i.isLow).length;
 
             // Atualiza os 6 KPIs superiores
-            const relevantSlotDefs = zoneFilter === 'all'
-                ? allSlotDefs
-                : allSlotDefs.filter(s => s.code.startsWith(zoneFilter));
-            const occupiedSlotsCount = relevantSlotDefs.filter(s => {
-                const sl = appState.slots[s.code];
-                return sl && sl.productId && sl.qty > 0;
-            }).length;
-            const occPercent = relevantSlotDefs.length > 0 ? Math.round((occupiedSlotsCount / relevantSlotDefs.length) * 100) : 0;
-
             const sumUnits = consolidated.reduce((s, i) => s + i.totalQty, 0);
             const lowCount = consolidated.filter(i => i.isLow || i.isEmpty).length;
 
@@ -2068,7 +1764,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             document.getElementById('kpi-ok-count').textContent = activeLots.filter(l => l.status.key === 'ok').length;
 
             document.getElementById('kpi-low-count').textContent = lowCount;
-            document.getElementById('kpi-occupancy-sub').textContent = `${occPercent}% mapa (${occupiedSlotsCount}/${relevantSlotDefs.length})`;
 
             const subtabLowBadge = document.getElementById('subtab-low-badge');
             if (subtabLowBadge) subtabLowBadge.textContent = lowCount;
@@ -2090,10 +1785,10 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     if (searchQuery) {
                         const matchName = item.prod.name.toLowerCase().includes(searchQuery);
                         const matchSku = item.prod.sku.toLowerCase().includes(searchQuery);
-                        const matchSlot = item.lots.some(l => l.slotCode.toLowerCase().includes(searchQuery));
-                        const matchExp = item.nearestLot && formatDateBR(item.nearestLot.slot.expiryDate).includes(searchQuery);
+                        const matchLot = item.lots.some(l => l.label.toLowerCase().includes(searchQuery));
+                        const matchExp = item.nearestLot && formatDateBR(item.nearestLot.lot.expiryDate).includes(searchQuery);
                         const matchObs = (item.prod.observations || '').toLowerCase().includes(searchQuery);
-                        if (!matchName && !matchSku && !matchSlot && !matchExp && !matchObs) return false;
+                        if (!matchName && !matchSku && !matchLot && !matchExp && !matchObs) return false;
                     }
                     return true;
                 }),
@@ -2107,7 +1802,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="8" class="py-10 px-4 text-center text-slate-500">
-                            Nenhum produto encontrado. Use <strong>+ Produto</strong>, <strong>+ Adicionar Item</strong> ou <strong>Importar Planilha</strong> para começar.
+                            Nenhum produto encontrado. Use <strong>+ Produto</strong>, <strong>+ Entrada</strong> ou <strong>Importar Planilha</strong> para começar.
                         </td>
                     </tr>`;
                 cardsWrap.innerHTML = `
@@ -2117,24 +1812,16 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             } else {
                 tbody.innerHTML = filteredItems.map(item => {
                     const { prod, lots, totalQty, nearestLot, isEmpty, isLow } = item;
-                    const activeExpDate = nearestLot ? nearestLot.slot.expiryDate : (prod.defaultExpiry || '');
+                    const activeExpDate = nearestLot ? nearestLot.lot.expiryDate : (prod.defaultExpiry || '');
                     const rowStatus = getExpiryStatus(activeExpDate);
-                    const safeProdId = escapeHtml(prod.id);
                     const jsProdId = jsArg(prod.id);
                     const safeProdName = escapeHtml(prod.name);
                     const safeSku = escapeHtml(prod.sku);
                     const safeCat = escapeHtml(prod.category);
 
-                    const locationsHtml = lots.length > 0
-                        ? lots.map(l => {
-                            const safeCode = escapeHtml(l.slotCode);
-                            const jsCode = jsArg(l.slotCode);
-                            if (l.source === 'slot') {
-                                return `<button onclick="jumpToMapSlot(${jsCode})" class="px-2 py-0.5 rounded text-[11px] font-bold bg-[#0F294A]/10 text-[#0F294A] hover:bg-[#0F294A] hover:text-white transition-colors">${safeCode} (${l.slot.qty})</button>`;
-                            }
-                            return `<button onclick="openAllocateModal('', ${jsProdId})" title="Clique para endereçar no Mapa 2D" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-200/80 text-slate-700 hover:bg-[#0F294A] hover:text-white transition-colors">Geral (${l.slot.qty})</button>`;
-                        }).join(' ')
-                        : '<span class="text-slate-400 italic">Não alocado</span>';
+                    const lotsHtml = lots.length > 0
+                        ? lots.map(l => `<button onclick="openWithdrawModal(${jsArg(l.lot.id)})" title="Dar baixa ou alterar validade deste lote" class="px-2 py-0.5 rounded text-[11px] font-bold bg-[#0F294A]/10 text-[#0F294A] hover:bg-[#0F294A] hover:text-white transition-colors">${escapeHtml(l.label)} (${l.lot.qty})</button>`).join(' ')
+                        : '<span class="text-slate-400 italic">Sem saldo</span>';
 
                     const expiryCellHtml = activeExpDate
                         ? `<div class="text-center">
@@ -2143,7 +1830,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                            </div>`
                         : '<span class="text-slate-400 italic">—</span>';
 
-                    const obsText = escapeHtml((nearestLot && nearestLot.slot.observations) || prod.observations || '—');
+                    const obsText = escapeHtml((nearestLot && nearestLot.lot.observations) || prod.observations || '—');
 
                     const stockBadge = isEmpty
                         ? '<span class="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700">Em falta</span>'
@@ -2156,7 +1843,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <p class="text-[11px] text-slate-600 font-medium mt-0.5">${safeSku} • ${safeCat}</p>
                             </td>
                             <td class="py-3.5 px-4 align-middle text-left">
-                                <div class="flex flex-wrap gap-1 items-center">${locationsHtml}</div>
+                                <div class="flex flex-wrap gap-1 items-center">${lotsHtml}</div>
                             </td>
                             <td class="py-3.5 px-4 align-middle text-center">${expiryCellHtml}</td>
                             <td class="py-3.5 px-4 align-middle text-center ${rowStatus.textClass}">${escapeHtml(rowStatus.daysLabel)}</td>
@@ -2175,9 +1862,12 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                             <td class="py-3.5 px-4 align-middle text-left text-slate-700 font-medium max-w-[180px] truncate" title="${obsText}">${obsText}</td>
                             <td class="py-3.5 px-4 align-middle text-center">
                                 <div class="inline-flex items-center justify-center gap-1.5 text-slate-600">
-                                    <button onclick="openAllocateModal('', ${jsProdId})" title="Alocar lote no Mapa 2D" class="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-700 hover:text-[#0F294A] border border-slate-300 shadow-2xs transition-all">
-                                        <i data-lucide="map-pin" class="w-4 h-4"></i>
+                                    <button onclick="openEntryModal(${jsProdId})" title="Registrar entrada" class="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-700 hover:text-[#0F294A] border border-slate-300 shadow-2xs transition-all">
+                                        <i data-lucide="package-plus" class="w-4 h-4"></i>
                                     </button>
+                                    ${nearestLot ? `<button onclick="openWithdrawModal(${jsArg(nearestLot.lot.id)})" title="Dar baixa (lote que vence primeiro)" class="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-700 hover:text-rose-600 border border-slate-300 shadow-2xs transition-all">
+                                        <i data-lucide="package-minus" class="w-4 h-4"></i>
+                                    </button>` : ''}
                                     <button onclick="openProductModal(${jsProdId})" title="Editar produto" class="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-700 hover:text-[#0F294A] border border-slate-300 shadow-2xs transition-all">
                                         <i data-lucide="pencil" class="w-4 h-4"></i>
                                     </button>
@@ -2192,18 +1882,17 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 // Modo Cards
                 cardsWrap.innerHTML = filteredItems.map(item => {
                     const { prod, lots, totalQty, nearestLot } = item;
-                    const activeExpDate = nearestLot ? nearestLot.slot.expiryDate : (prod.defaultExpiry || '');
+                    const activeExpDate = nearestLot ? nearestLot.lot.expiryDate : (prod.defaultExpiry || '');
                     const cardStatus = getExpiryStatus(activeExpDate);
                     const fallbackImg = getProductFallbackImg(prod.name);
                     const imgSrc = sanitizeUrl(prod.photo) || fallbackImg;
-                    const safeProdId = escapeHtml(prod.id);
                     const jsProdId = jsArg(prod.id);
                     const safeProdName = escapeHtml(prod.name);
                     const safeSku = escapeHtml(prod.sku);
                     const safeUnit = escapeHtml(prod.unit);
-                    const locationsText = lots.length > 0
-                        ? escapeHtml(lots.map(l => `${l.slotCode} (${l.slot.qty})`).join(', '))
-                        : 'Não alocado';
+                    const lotsText = lots.length > 0
+                        ? escapeHtml(lots.map(l => `${l.label} (${l.lot.qty})`).join(', '))
+                        : 'Sem saldo';
 
                     return `
                         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex flex-col justify-between gap-3">
@@ -2215,7 +1904,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                         <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${cardStatus.badgeClass}">${escapeHtml(cardStatus.label)}</span>
                                     </div>
                                     <h4 class="text-xs font-extrabold text-slate-900 mt-0.5 truncate">${safeProdName}</h4>
-                                    <p class="text-[11px] text-slate-500 truncate">${locationsText}</p>
+                                    <p class="text-[11px] text-slate-500 truncate">${lotsText}</p>
                                 </div>
                             </div>
                             <div class="flex items-center justify-between pt-2.5 border-t border-slate-100 text-xs">
@@ -2246,23 +1935,16 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             const farthestListEl = document.getElementById('fefo-farthest-list');
 
             const renderFefoRow = (l) => {
-                const safeCode = escapeHtml(l.slotCode);
-                const jsCode = jsArg(l.slotCode);
-                const safeProdId = escapeHtml(l.prod.id);
-                const jsProdId = jsArg(l.prod.id);
                 const safeName = escapeHtml(l.prod.name);
                 const safeUnit = escapeHtml(l.prod.unit);
-                const actionAttr = l.source === 'slot'
-                    ? `onclick="jumpToMapSlot(${jsCode})"`
-                    : `onclick="openAllocateModal('', ${jsProdId})"`;
                 return `
-                <button type="button" ${actionAttr} class="w-full p-3.5 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 text-left">
+                <button type="button" onclick="openWithdrawModal(${jsArg(l.lot.id)})" class="w-full p-3.5 hover:bg-slate-50 transition-colors flex items-center justify-between gap-3 text-left">
                     <div class="min-w-0">
                         <div class="flex items-center gap-2">
-                            <span class="px-2 py-0.5 rounded text-[11px] font-extrabold ${l.source === 'slot' ? 'bg-[#0F294A] text-white' : 'bg-slate-200 text-slate-800'}">${safeCode}</span>
+                            <span class="px-2 py-0.5 rounded text-[11px] font-extrabold bg-[#0F294A] text-white">${escapeHtml(l.label)}</span>
                             <p class="text-xs font-extrabold text-slate-900 truncate">${safeName}</p>
                         </div>
-                        <p class="text-[11px] text-slate-500 mt-1">Qtd: <strong>${l.slot.qty} ${safeUnit}</strong> • Vencimento: <strong>${escapeHtml(formatDateBR(l.slot.expiryDate))}</strong></p>
+                        <p class="text-[11px] text-slate-500 mt-1">Qtd: <strong>${l.lot.qty} ${safeUnit}</strong> • Vencimento: <strong>${escapeHtml(formatDateBR(l.lot.expiryDate))}</strong></p>
                     </div>
                     <span class="px-2.5 py-1 rounded-md text-[11px] font-bold shrink-0 ${l.status.badgeClass}">${escapeHtml(l.status.daysLabel)}</span>
                 </button>`;
@@ -2320,8 +2002,8 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 : '<span class="px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#16A34A] text-white">Regular</span>');
 
                         const locText = lots.length > 0
-                            ? escapeHtml(lots.map(l => `${l.slotCode} (${l.slot.qty})`).join(', '))
-                            : 'Sem posição';
+                            ? escapeHtml(lots.map(l => `${l.label} (${l.lot.qty})`).join(', '))
+                            : 'Sem saldo';
 
                         const safeUnit = escapeHtml(prod.unit);
 
@@ -2343,7 +2025,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 <td class="py-3 px-4 font-semibold text-slate-600">${minStock} ${safeUnit}</td>
                                 <td class="py-3 px-4">${statusPill}</td>
                                 <td class="py-3 px-4 text-right">
-                                    <button onclick="openAllocateModal('', ${jsArg(prod.id)})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white">
+                                    <button onclick="openEntryModal(${jsArg(prod.id)})" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white">
                                         + Repor
                                     </button>
                                 </td>
@@ -2351,251 +2033,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     }).join('');
                 }
             }
-        }
-
-        // =========================================================================
-        // ABA 2: MAPA 2D INTERATIVO (ESTOQUE VIRTUAL VISTA DE CIMA)
-        // =========================================================================
-
-        function selectSlot(code) {
-            selectedSlotCode = code;
-            renderMap();
-            renderInspector();
-        }
-
-        function resetMapFilters() {
-            document.getElementById('map-search').value = '';
-            document.getElementById('map-category-filter').value = 'all';
-            document.getElementById('map-expiry-filter').value = 'all';
-            renderMap();
-        }
-
-        function renderSlotBox(code, subtitle, extraClasses = '') {
-            const slot = appState.slots[code];
-            const prod = slot && slot.productId ? appState.products.find(p => p.id === slot.productId) : null;
-            const isSelected = selectedSlotCode === code;
-            const searchQuery = (document.getElementById('map-search').value || '').toLowerCase().trim();
-            const catFilter = (document.getElementById('map-category-filter')?.value) || 'all';
-            const expFilter = (document.getElementById('map-expiry-filter')?.value) || 'all';
-
-            const hasActiveFilter = Boolean(searchQuery || catFilter !== 'all' || expFilter !== 'all');
-            const isOccupied = Boolean(prod && slot && slot.qty > 0);
-            const status = isOccupied ? getExpiryStatus(slot.expiryDate) : null;
-
-            let isMatch = true;
-            if (hasActiveFilter) {
-                if (searchQuery) {
-                    const matchCode = code.toLowerCase().includes(searchQuery);
-                    const matchProd = isOccupied && (prod.name.toLowerCase().includes(searchQuery) || prod.sku.toLowerCase().includes(searchQuery));
-                    if (!matchCode && !matchProd) isMatch = false;
-                }
-                if (catFilter !== 'all') {
-                    if (!isOccupied || prod.category !== catFilter) isMatch = false;
-                }
-                if (expFilter !== 'all') {
-                    if (expFilter === 'free') {
-                        if (isOccupied) isMatch = false;
-                    } else {
-                        if (!isOccupied || status.key !== expFilter) isMatch = false;
-                    }
-                }
-            }
-
-            const selectedRing = isSelected ? 'ring-4 ring-indigo-500/70 scale-[1.02] z-10' : '';
-            const filterVisualClass = hasActiveFilter
-                ? (isMatch ? 'slot-highlight' : 'opacity-40')
-                : '';
-
-            const safeCode = escapeHtml(code);
-
-            const jsCode = jsArg(code);
-            const safeSubtitle = escapeHtml(subtitle);
-
-            if (!isOccupied) {
-                return `
-                    <button type="button" onclick="selectSlot(${jsCode})" class="group relative rounded-xl border-2 border-dashed border-slate-300 bg-white hover:border-indigo-400 hover:bg-indigo-50/40 p-2 text-left transition-all flex flex-col justify-between ${extraClasses} ${selectedRing} ${filterVisualClass}">
-                        <div class="flex items-center justify-between w-full">
-                            <span class="text-xs font-extrabold text-slate-800 bg-slate-100 group-hover:bg-indigo-100 group-hover:text-indigo-700 px-1.5 py-0.5 rounded-md">${safeCode}</span>
-                            <span class="text-[10px] font-medium text-slate-400">Livre</span>
-                        </div>
-                        <span class="text-[10px] text-slate-400 truncate mt-1">${safeSubtitle}</span>
-                    </button>`;
-            }
-
-            return `
-                <button type="button" onclick="selectSlot(${jsCode})" class="group relative rounded-xl border-2 p-2 text-left transition-all flex flex-col justify-between ${status.slotBg} ${extraClasses} ${selectedRing} ${filterVisualClass}">
-                    <div class="flex items-center justify-between w-full gap-1">
-                        <span class="text-xs font-extrabold px-1.5 py-0.5 rounded-md bg-black/20 ${status.slotTextMain}">${safeCode}</span>
-                        <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-black/20 ${status.slotTextMain}">${slot.qty} ${escapeHtml(prod.unit)}</span>
-                    </div>
-                    <div class="mt-1 min-w-0">
-                        <p class="text-[11px] font-bold truncate ${status.slotTextMain}">${escapeHtml(prod.name)}</p>
-                        <p class="text-[9px] font-semibold truncate ${status.slotTextSub}">${escapeHtml(status.label)}</p>
-                    </div>
-                </button>`;
-        }
-
-        function renderMap() {
-            const mapCatSelect = document.getElementById('map-category-filter');
-            if (mapCatSelect) {
-                const currentMapCat = mapCatSelect.value;
-                const categories = [...new Set(appState.products.map(p => p.category).filter(Boolean))].sort();
-                mapCatSelect.innerHTML = '<option value="all">Todas Categorias</option>' +
-                    categories.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-                mapCatSelect.value = [...mapCatSelect.options].some(o => o.value === currentMapCat) ? currentMapCat : 'all';
-            }
-
-            const hasFilter = Boolean(
-                (document.getElementById('map-search')?.value || '').trim() ||
-                (document.getElementById('map-category-filter')?.value || 'all') !== 'all' ||
-                (document.getElementById('map-expiry-filter')?.value || 'all') !== 'all'
-            );
-            const resetBtn = document.getElementById('btn-reset-map-filters');
-            if (resetBtn) resetBtn.classList.toggle('hidden', !hasFilter);
-
-            const allDefs = getAllSlotDefinitions();
-            const occCount = allDefs.filter(d => {
-                const s = appState.slots[d.code];
-                return s && s.productId && s.qty > 0;
-            }).length;
-            const pill = document.getElementById('map-occupied-pill');
-            if (pill) pill.textContent = `${occCount} / ${allDefs.length}`;
-
-            document.getElementById('zone-left-slots').innerHTML =
-                BASE_FLOORPLAN.left.map(s => renderSlotBox(s.code, s.label, 'w-full min-h-[62px]')).join('');
-
-            document.getElementById('zone-back-slots').innerHTML =
-                BASE_FLOORPLAN.back.map(s => renderSlotBox(s.code, s.label, 'min-h-[70px]')).join('');
-
-            document.getElementById('zone-center-slots').innerHTML =
-                BASE_FLOORPLAN.center.map(s => renderSlotBox(s.code, s.label, 'w-full min-h-[76px]')).join('');
-
-            document.getElementById('zone-right-slots').innerHTML =
-                BASE_FLOORPLAN.right.map(s => renderSlotBox(s.code, s.label, 'w-full min-h-[72px]')).join('');
-
-            const customWrapper = document.getElementById('zone-custom-wrapper');
-            const customContainer = document.getElementById('zone-custom-slots');
-            if (appState.customSlots.length > 0) {
-                customWrapper.classList.remove('hidden');
-                customContainer.innerHTML = appState.customSlots
-                    .map(s => renderSlotBox(s.code, s.label, 'min-h-[68px]'))
-                    .join('');
-            } else {
-                customWrapper.classList.add('hidden');
-            }
-        }
-
-        function renderInspector() {
-            const container = document.getElementById('map-inspector');
-            const allDefs = getAllSlotDefinitions();
-            const def = allDefs.find(d => d.code === selectedSlotCode) || allDefs[0];
-            if (!def) return;
-            selectedSlotCode = def.code;
-
-            const safeCode = escapeHtml(def.code);
-
-            const jsCode = jsArg(def.code);
-            const safeLabel = escapeHtml(def.label);
-            const slot = appState.slots[def.code];
-            const prod = slot && slot.productId ? appState.products.find(p => p.id === slot.productId) : null;
-            const isOccupied = Boolean(prod && slot && slot.qty > 0);
-
-            if (!isOccupied) {
-                container.innerHTML = `
-                    <div class="space-y-4">
-                        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                            <div>
-                                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Posição Selecionada</span>
-                                <h3 class="text-lg font-extrabold text-slate-900">${safeCode}</h3>
-                                <p class="text-xs text-slate-500">${safeLabel}</p>
-                            </div>
-                            <span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">Disponível</span>
-                        </div>
-                        <div class="py-8 text-center space-y-3 bg-slate-50 rounded-2xl border border-dashed border-slate-200 px-4">
-                            <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 mx-auto flex items-center justify-center">
-                                <i data-lucide="package-plus" class="w-6 h-6"></i>
-                            </div>
-                            <div>
-                                <p class="text-xs font-bold text-slate-800">Espaço Livre para Alocação</p>
-                                <p class="text-[11px] text-slate-500 mt-1">Aloque um produto cadastrado nesta posição com quantidade, entrada e validade.</p>
-                            </div>
-                            <button onclick="openAllocateModal(${jsCode})" class="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white shadow-sm">
-                                + Alocar Produto em ${safeCode}
-                            </button>
-                        </div>
-                    </div>`;
-                refreshIcons();
-                return;
-            }
-
-            const status = getExpiryStatus(slot.expiryDate);
-            const fallbackImg = getProductFallbackImg(prod.name);
-            const imgSrc = sanitizeUrl(prod.photo) || fallbackImg;
-            const safeProdId = escapeHtml(prod.id);
-            const jsProdId = jsArg(prod.id);
-            const safeProdName = escapeHtml(prod.name);
-
-            container.innerHTML = `
-                <div class="space-y-4">
-                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                        <div>
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Posição Ocupada</span>
-                            <h3 class="text-lg font-extrabold text-slate-900">${safeCode}</h3>
-                            <p class="text-xs text-slate-500">${safeLabel}</p>
-                        </div>
-                        <span class="px-2.5 py-1 rounded-md text-xs font-extrabold ${status.badgeClass}">${escapeHtml(status.shortLabel)}</span>
-                    </div>
-
-                    <div class="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
-                        <img src="${escapeHtml(imgSrc)}" onerror="this.src='${fallbackImg}'" class="w-16 h-16 rounded-xl object-cover border border-slate-200 shrink-0" alt="${safeProdName}">
-                        <div class="min-w-0">
-                            <span class="text-[10px] font-bold uppercase text-indigo-600">${escapeHtml(prod.category)}</span>
-                            <h4 class="text-sm font-extrabold text-slate-900 leading-snug">${safeProdName}</h4>
-                            <p class="text-[11px] text-slate-500">SKU: ${escapeHtml(prod.sku)}</p>
-                        </div>
-                    </div>
-
-                    <div class="grid grid-cols-2 gap-2.5 text-xs">
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <span class="text-[10px] font-bold uppercase text-slate-400 block">Quantidade</span>
-                            <span class="text-base font-extrabold text-slate-900">${slot.qty} ${escapeHtml(prod.unit)}</span>
-                        </div>
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <span class="text-[10px] font-bold uppercase text-slate-400 block">Data Entrada</span>
-                            <span class="text-xs font-bold text-slate-800">${escapeHtml(formatDateBR(slot.entryDate))}</span>
-                        </div>
-                        <div class="col-span-2 p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                            <div>
-                                <span class="text-[10px] font-bold uppercase text-slate-400 block">Data de Vencimento</span>
-                                <span class="text-xs font-extrabold text-slate-900">${escapeHtml(formatDateBR(slot.expiryDate))} <span class="font-semibold text-slate-500">(${escapeHtml(status.label)})</span></span>
-                            </div>
-                            <button onclick="openEditExpiryModal('slot', ${jsCode})" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white hover:bg-indigo-50 text-indigo-600 border border-slate-200">
-                                Editar
-                            </button>
-                        </div>
-                        ${slot.lot ? `<div class="col-span-2 px-3 py-2 rounded-xl bg-indigo-50/60 border border-indigo-100 text-[11px] text-indigo-900"><strong>Lote / Obs:</strong> ${escapeHtml(slot.lot)}</div>` : ''}
-                    </div>
-
-                    <div class="grid grid-cols-2 gap-2 pt-2">
-                        <button onclick="openAllocateModal(${jsCode}, ${jsProdId})" class="py-2.5 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-1.5">
-                            <i data-lucide="plus" class="w-4 h-4"></i>
-                            <span>+ Adicionar</span>
-                        </button>
-                        <button onclick="openWithdrawModal(${jsCode})" class="py-2.5 px-3 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center gap-1.5">
-                            <i data-lucide="minus" class="w-4 h-4"></i>
-                            <span>Dar Baixa</span>
-                        </button>
-                        <button onclick="openTransferModal(${jsCode})" class="py-2.5 px-3 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center justify-center gap-1.5">
-                            <i data-lucide="arrow-right-left" class="w-3.5 h-3.5"></i>
-                            <span>Transferir</span>
-                        </button>
-                        <button onclick="clearSingleSlot(${jsCode})" class="py-2.5 px-3 rounded-xl text-xs font-bold bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 flex items-center justify-center gap-1.5">
-                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                            <span>Esvaziar</span>
-                        </button>
-                    </div>
-                </div>`;
-            refreshIcons();
         }
 
         // =========================================================================
@@ -2624,25 +2061,20 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             catFilter.value = [...catFilter.options].some(o => o.value === currentCat) ? currentCat : 'all';
 
             const enriched = appState.products.map(prod => {
-                const slotLots = Object.entries(appState.slots)
-                    .filter(([, s]) => s && s.productId === prod.id && s.qty > 0)
-                    .map(([code, s]) => ({ code, ...s, days: getDaysUntilExpiry(s.expiryDate) }));
+                const prodLots = appState.lots
+                    .filter(l => l && l.productId === prod.id && l.qty > 0)
+                    .map(l => ({ ...l, days: getDaysUntilExpiry(l.expiryDate) }))
+                    .sort((a, b) => a.days - b.days);
 
-                const generalLots = (appState.unallocatedLots || [])
-                    .filter(u => u && u.productId === prod.id && u.qty > 0)
-                    .map(u => ({ code: 'Geral', ...u, days: getDaysUntilExpiry(u.expiryDate) }));
-
-                const prodSlots = [...slotLots, ...generalLots].sort((a, b) => a.days - b.days);
-
-                const totalQty = prodSlots.reduce((sum, s) => sum + s.qty, 0);
-                const nearestSlot = prodSlots[0] || null;
-                const effectiveExpiryDate = nearestSlot ? nearestSlot.expiryDate : (prod.defaultExpiry || '');
+                const totalQty = prodLots.reduce((sum, l) => sum + l.qty, 0);
+                const nearestLot = prodLots[0] || null;
+                const effectiveExpiryDate = nearestLot ? nearestLot.expiryDate : (prod.defaultExpiry || '');
                 const effectiveDays = effectiveExpiryDate ? getDaysUntilExpiry(effectiveExpiryDate) : 99999;
 
                 return {
                     prod,
                     totalQty,
-                    nearestSlot,
+                    nearestLot,
                     effectiveExpiryDate,
                     effectiveDays
                 };
@@ -2684,12 +2116,11 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 return;
             }
 
-            grid.innerHTML = filtered.map(({ prod, totalQty, nearestSlot }) => {
+            grid.innerHTML = filtered.map(({ prod, totalQty, nearestLot }) => {
                 const fallbackImg = getProductFallbackImg(prod.name);
                 const imgSrc = sanitizeUrl(prod.photo) || fallbackImg;
-                const expDateToShow = nearestSlot ? nearestSlot.expiryDate : prod.defaultExpiry;
+                const expDateToShow = nearestLot ? nearestLot.expiryDate : prod.defaultExpiry;
                 const expStatus = expDateToShow ? getExpiryStatus(expDateToShow) : null;
-                const safeProdId = escapeHtml(prod.id);
                 const jsProdId = jsArg(prod.id);
                 const safeProdName = escapeHtml(prod.name);
                 const safeUnit = escapeHtml(prod.unit);
@@ -2713,7 +2144,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                                 </div>
                                 <div class="text-right">
                                     <div class="flex items-center justify-end gap-1">
-                                        <span class="text-[10px] text-slate-400">${nearestSlot ? `Próx. Venc. (${escapeHtml(nearestSlot.code)})` : 'Validade Padrão'}</span>
+                                        <span class="text-[10px] text-slate-400">${nearestLot ? `Próx. Venc. (${escapeHtml(lotLabel(nearestLot))})` : 'Validade Padrão'}</span>
                                         <button onclick="openEditExpiryModal('product', ${jsProdId})" title="Editar validade padrão" class="text-indigo-600 hover:text-indigo-800">
                                             <i data-lucide="calendar" class="w-3 h-3"></i>
                                         </button>
@@ -2726,8 +2157,8 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         </div>
 
                         <div class="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-100">
-                            <button onclick="openAllocateModal('', ${jsProdId})" class="flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white">
-                                + Alocar
+                            <button onclick="openEntryModal(${jsProdId})" class="flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-[#0F294A] hover:bg-[#183B66] text-white">
+                                + Entrada
                             </button>
                             <button onclick="openProductModal(${jsProdId})" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700" title="Editar Produto">
                                 <i data-lucide="pencil" class="w-4 h-4"></i>
@@ -3137,14 +2568,14 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             });
         }
 
-        function openAllocateModal(preSlotCode = '', preProductId = '') {
+        function openEntryModal(preProductId = '') {
             if (appState.products.length === 0) {
-                showToast('Cadastre um produto primeiro antes de alocar.', 'info');
+                showToast('Cadastre um produto primeiro antes de registrar uma entrada.', 'info');
                 openProductModal();
                 return;
             }
 
-            const prodSelect = document.getElementById('alloc-product');
+            const prodSelect = document.getElementById('entry-product');
             prodSelect.innerHTML = appState.products
                 .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.sku)})</option>`)
                 .join('');
@@ -3152,39 +2583,28 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 prodSelect.value = preProductId;
             }
 
-            const slotSelect = document.getElementById('alloc-slot');
-            slotSelect.innerHTML = getAllSlotDefinitions()
-                .map(s => {
-                    const occ = appState.slots[s.code];
-                    const occProd = occ ? appState.products.find(p => p.id === occ.productId) : null;
-                    const suffix = occProd ? ` [Ocupado: ${occProd.name} - ${occ.qty}]` : ' [Livre]';
-                    return `<option value="${escapeHtml(s.code)}">${escapeHtml(s.code)} — ${escapeHtml(s.label)}${escapeHtml(suffix)}</option>`;
-                })
-                .join('');
-            if (preSlotCode) slotSelect.value = preSlotCode;
-
-            document.getElementById('alloc-qty').value = 1;
-            document.getElementById('alloc-entry').value = todayISO();
-            document.getElementById('alloc-lot').value = '';
-            onAllocateProductChange();
-            openModal('modal-allocate');
+            document.getElementById('entry-qty').value = 1;
+            document.getElementById('entry-date').value = todayISO();
+            document.getElementById('entry-lot').value = '';
+            onEntryProductChange();
+            openModal('modal-entry');
         }
 
-        function onAllocateProductChange() {
-            const prodId = document.getElementById('alloc-product').value;
+        function onEntryProductChange() {
+            const prodId = document.getElementById('entry-product').value;
             const prod = appState.products.find(p => p.id === prodId);
-            const expiryInput = document.getElementById('alloc-expiry');
+            const expiryInput = document.getElementById('entry-expiry');
             if (prod && prod.defaultExpiry) {
                 expiryInput.value = prod.defaultExpiry;
             } else if (!expiryInput.value) {
                 expiryInput.value = addDaysISO(60);
             }
-            updateAllocateExpiryPreview();
+            updateEntryExpiryPreview();
         }
 
-        function updateAllocateExpiryPreview() {
-            const val = document.getElementById('alloc-expiry').value;
-            const el = document.getElementById('alloc-expiry-preview');
+        function updateEntryExpiryPreview() {
+            const val = document.getElementById('entry-expiry').value;
+            const el = document.getElementById('entry-expiry-preview');
             if (!val || !el) return;
             const st = getExpiryStatus(val);
             el.textContent = st.label;
@@ -3198,57 +2618,39 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             return n >= 1 && n <= 1000000 ? n : null;
         }
 
-        async function commitAllocate(form, payload) {
-            const ok = await runOperation('stock_allocate', payload, { form });
-            if (ok) {
-                selectedSlotCode = payload.slotCode;
-                closeModal('modal-allocate');
-                renderAll();
-            }
-        }
-
-        function saveAllocateForm(e) {
+        async function saveEntryForm(e) {
             e.preventDefault();
-            const form = e.target;
-            const productId = document.getElementById('alloc-product').value;
-            const slotCode = document.getElementById('alloc-slot').value;
-            const qty = readPositiveInt('alloc-qty');
-            const entryDate = document.getElementById('alloc-entry').value;
-            const expiryDate = document.getElementById('alloc-expiry').value;
-            const lot = document.getElementById('alloc-lot').value.trim();
+            const productId = document.getElementById('entry-product').value;
+            const qty = readPositiveInt('entry-qty');
+            const entryDate = document.getElementById('entry-date').value;
+            const expiryDate = document.getElementById('entry-expiry').value;
+            const lot = document.getElementById('entry-lot').value.trim();
 
-            if (!productId || !slotCode) return showToast('Selecione o produto e a posição.', 'error');
+            if (!productId) return showToast('Selecione o produto.', 'error');
             if (qty === null) return showToast('Informe uma quantidade inteira entre 1 e 1.000.000.', 'error');
             if (expiryDate && entryDate && expiryDate < entryDate) {
                 showToast('Atenção: a validade informada é anterior à data de entrada.', 'info');
             }
 
-            const payload = { productId, slotCode, qty, entryDate, expiryDate, lot, displace: false };
-            const existing = appState.slots[slotCode];
-            if (existing && existing.productId && existing.productId !== productId && existing.qty > 0) {
-                const occProd = appState.products.find(p => p.id === existing.productId);
-                const occName = occProd ? occProd.name : 'outro item';
-                openConfirmDialog(
-                    'Posição Ocupada',
-                    `A posição ${slotCode} já está ocupada por "${occName}" (${existing.qty} ${occProd?.unit || 'un'}). Deseja movê-lo para o Estoque Geral e alocar o novo item aqui?`,
-                    () => commitAllocate(form, { ...payload, displace: true })
-                );
-                return;
-            }
-
-            commitAllocate(form, payload);
+            const ok = await runOperation('stock_entry', { productId, qty, entryDate, expiryDate, lot }, { form: e.target });
+            if (ok) closeModal('modal-entry');
         }
 
-        function openWithdrawModal(slotCode) {
-            const slot = appState.slots[slotCode];
-            const prod = slot ? appState.products.find(p => p.id === slot.productId) : null;
-            if (!slot || !prod) return;
+        function findLot(lotId) {
+            return appState.lots.find(l => l.id === lotId) || null;
+        }
 
-            document.getElementById('withdraw-slot').value = slotCode;
-            document.getElementById('withdraw-info-title').textContent = `${slotCode} — ${prod.name}`;
-            document.getElementById('withdraw-info-sub').textContent = `Saldo atual nesta posição: ${slot.qty} ${prod.unit}`;
+        function openWithdrawModal(lotId) {
+            const lot = findLot(lotId);
+            const prod = lot ? appState.products.find(p => p.id === lot.productId) : null;
+            if (!lot || !prod) return;
+
+            document.getElementById('withdraw-lot').value = lotId;
+            document.getElementById('withdraw-info-title').textContent = `${prod.name} — ${lotLabel(lot)}`;
+            document.getElementById('withdraw-info-sub').textContent =
+                `Saldo do lote: ${lot.qty} ${prod.unit} • Validade: ${lot.expiryDate ? formatDateBR(lot.expiryDate) : 'sem validade'}`;
             const qtyInput = document.getElementById('withdraw-qty');
-            qtyInput.max = slot.qty;
+            qtyInput.max = lot.qty;
             qtyInput.value = 1;
             document.getElementById('withdraw-note').value = '';
             openModal('modal-withdraw');
@@ -3256,107 +2658,33 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
 
         async function saveWithdrawForm(e) {
             e.preventDefault();
-            const slotCode = document.getElementById('withdraw-slot').value;
+            const lotId = document.getElementById('withdraw-lot').value;
             const qty = readPositiveInt('withdraw-qty');
             const note = document.getElementById('withdraw-note').value.trim();
 
-            const slot = appState.slots[slotCode];
-            const prod = slot ? appState.products.find(p => p.id === slot.productId) : null;
-            if (!slot || !prod) {
-                showToast(`A posição ${slotCode} já está vazia.`, 'error');
+            const lot = findLot(lotId);
+            const prod = lot ? appState.products.find(p => p.id === lot.productId) : null;
+            if (!lot || !prod) {
+                showToast('Este lote não tem mais saldo.', 'error');
                 closeModal('modal-withdraw');
                 return;
             }
             if (qty === null) return showToast('Informe uma quantidade inteira maior que zero.', 'error');
-            if (qty > slot.qty) {
-                showToast(`Quantidade maior que o saldo da posição (${slot.qty} ${prod.unit}).`, 'error');
+            if (qty > lot.qty) {
+                showToast(`Quantidade maior que o saldo do lote (${lot.qty} ${prod.unit}).`, 'error');
                 document.getElementById('withdraw-qty').focus();
                 return;
             }
 
-            const ok = await runOperation('stock_withdraw', { slotCode, qty, note }, { form: e.target });
+            const ok = await runOperation('stock_withdraw', { lotId, qty, note }, { form: e.target });
             if (ok) closeModal('modal-withdraw');
         }
 
-        function openTransferModal(fromSlotCode) {
-            const slot = appState.slots[fromSlotCode];
-            const prod = slot ? appState.products.find(p => p.id === slot.productId) : null;
-            if (!slot || !prod) return;
-
-            document.getElementById('transfer-from-slot').value = fromSlotCode;
-            document.getElementById('transfer-info-title').textContent = `Origem: ${fromSlotCode} — ${prod.name}`;
-            document.getElementById('transfer-info-sub').textContent = `Disponível: ${slot.qty} ${prod.unit}`;
-
-            const toSelect = document.getElementById('transfer-to-slot');
-            toSelect.innerHTML = getAllSlotDefinitions()
-                .filter(d => d.code !== fromSlotCode)
-                .map(d => {
-                    const occ = appState.slots[d.code];
-                    return `<option value="${escapeHtml(d.code)}">${escapeHtml(d.code)} — ${escapeHtml(d.label)}${occ ? ' [Ocupado]' : ' [Livre]'}</option>`;
-                })
-                .join('');
-
-            const qtyInput = document.getElementById('transfer-qty');
-            qtyInput.max = slot.qty;
-            qtyInput.value = slot.qty;
-            openModal('modal-transfer');
-        }
-
-        async function commitTransfer(form, payload) {
-            const ok = await runOperation('stock_transfer', payload, { form });
-            if (ok) {
-                selectedSlotCode = payload.toCode;
-                closeModal('modal-transfer');
-                renderAll();
-            }
-        }
-
-        function saveTransferForm(e) {
-            e.preventDefault();
-            const form = e.target;
-            const fromCode = document.getElementById('transfer-from-slot').value;
-            const toCode = document.getElementById('transfer-to-slot').value;
-            const qty = readPositiveInt('transfer-qty');
-
-            const src = appState.slots[fromCode];
-            const prod = src ? appState.products.find(p => p.id === src.productId) : null;
-            if (!src || !prod) {
-                showToast(`A posição ${fromCode} já está vazia.`, 'error');
-                closeModal('modal-transfer');
-                return;
-            }
-            if (!toCode || toCode === fromCode) return showToast('Escolha uma posição de destino diferente da origem.', 'error');
-            if (qty === null) return showToast('Informe uma quantidade inteira maior que zero.', 'error');
-            if (qty > src.qty) {
-                showToast(`Quantidade maior que o disponível na origem (${src.qty} ${prod.unit}).`, 'error');
-                document.getElementById('transfer-qty').focus();
-                return;
-            }
-
-            const payload = { fromCode, toCode, qty, displace: false };
-            const dest = appState.slots[toCode];
-            if (dest && dest.productId && dest.productId !== src.productId && dest.qty > 0) {
-                const occProd = appState.products.find(p => p.id === dest.productId);
-                const occName = occProd ? occProd.name : 'outro item';
-                openConfirmDialog(
-                    'Destino Ocupado',
-                    `A posição ${toCode} já contém "${occName}" (${dest.qty} ${occProd?.unit || 'un'}). Deseja movê-lo para o Estoque Geral e concluir a transferência?`,
-                    () => commitTransfer(form, { ...payload, displace: true })
-                );
-                return;
-            }
-
-            commitTransfer(form, payload);
-        }
-
-        function clearSingleSlot(slotCode) {
-            const slot = appState.slots[slotCode];
-            const prod = slot ? appState.products.find(p => p.id === slot.productId) : null;
-            if (!slot) return showToast(`A posição ${slotCode} já está vazia.`, 'info');
-            const detail = prod ? ` (${slot.qty} ${prod.unit} de "${prod.name}")` : '';
-            openConfirmDialog('Esvaziar Posição', `Dar baixa em todo o saldo da posição ${slotCode}${detail}?`, () => {
-                runOperation('slot_clear', { slotCode });
-            });
+        /** Do modal de baixa para a edição de validade do mesmo lote. */
+        function editWithdrawLotExpiry() {
+            const lotId = document.getElementById('withdraw-lot').value;
+            closeModal('modal-withdraw');
+            openEditExpiryModal('lot', lotId);
         }
 
         function openEditExpiryModal(targetType, targetId) {
@@ -3365,10 +2693,12 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             const dateInput = document.getElementById('edit-expiry-date');
             const label = document.getElementById('edit-expiry-label');
 
-            if (targetType === 'slot') {
-                const slot = appState.slots[targetId];
-                label.textContent = `Nova data de vencimento para a posição ${targetId}:`;
-                dateInput.value = slot?.expiryDate || todayISO();
+            if (targetType === 'lot') {
+                const lot = findLot(targetId);
+                if (!lot) return showToast('Este lote não tem mais saldo.', 'error');
+                const prod = appState.products.find(p => p.id === lot.productId);
+                label.textContent = `Nova data de vencimento para "${prod?.name || 'Produto'}" (${lotLabel(lot)}):`;
+                dateInput.value = lot.expiryDate || todayISO();
             } else {
                 const prod = appState.products.find(p => p.id === targetId);
                 label.textContent = `Validade padrão para "${prod?.name || 'Produto'}":`;
@@ -3389,83 +2719,12 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             if (ok) closeModal('modal-edit-expiry');
         }
 
-        function openLayoutConfigModal() {
-            if (!requireAdminAction()) return;
-            renderCustomSlotsList();
-            openModal('modal-layout-config');
-        }
-
-        function renderCustomSlotsList() {
-            const listEl = document.getElementById('custom-slots-list');
-            if (!listEl) return;
-            if (appState.customSlots.length === 0) {
-                listEl.innerHTML = '<p class="text-xs text-slate-400 italic py-2">Nenhuma posição extra adicionada.</p>';
-                return;
-            }
-            listEl.innerHTML = appState.customSlots.map(s => `
-                <div class="flex items-center justify-between p-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                    <span><strong>${escapeHtml(s.code)}</strong> — ${escapeHtml(s.label)}</span>
-                    <button onclick="removeCustomSlot(${jsArg(s.code)})" class="text-rose-600 hover:underline font-semibold">Remover</button>
-                </div>`).join('');
-        }
-
-        async function addCustomSlot(e) {
-            e.preventDefault();
-            if (!requireAdminAction()) return;
-            const rawCode = document.getElementById('new-custom-slot-code').value.trim().toUpperCase();
-            const label = document.getElementById('new-custom-slot-label').value.trim();
-            if (!/^[A-Z0-9_-]{1,6}$/.test(rawCode)) {
-                return showToast('Código inválido: use até 6 letras, números, hífen ou sublinhado.', 'error');
-            }
-            if (!label) return showToast('Informe a descrição da posição.', 'error');
-            if (getAllSlotDefinitions().some(d => d.code === rawCode)) {
-                return showToast('Já existe uma posição com esse código.', 'error');
-            }
-
-            const ok = await runOperation('custom_slot_add', { code: rawCode, label }, { form: e.target });
-            if (ok) {
-                document.getElementById('new-custom-slot-code').value = '';
-                document.getElementById('new-custom-slot-label').value = '';
-                renderCustomSlotsList();
-            }
-        }
-
-        function removeCustomSlot(code) {
-            if (!requireAdminAction()) return;
-            const run = async () => {
-                const ok = await runOperation('custom_slot_remove', { code });
-                if (ok) {
-                    renderCustomSlotsList();
-                    openModal('modal-layout-config');
-                }
-            };
-            const slot = appState.slots[code];
-            if (slot && slot.qty > 0) {
-                const prod = appState.products.find(p => p.id === slot.productId);
-                closeModal('modal-layout-config');
-                openConfirmDialog('Remover Posição', `A posição ${code} contém ${slot.qty} ${prod?.unit || 'un'} de "${prod?.name || 'produto'}". O saldo será movido para o Estoque Geral. Continuar?`, run);
-                return;
-            }
-            run();
-        }
-
-        function confirmResetAllSlots() {
-            if (!requireAdminAction()) return;
-            closeModal('modal-layout-config');
-            openConfirmDialog('Esvaziar Mapa 2D', 'Isso dará baixa em TODOS os itens alocados nas prateleiras (os produtos cadastrados e o Estoque Geral são mantidos). Continuar?', () => {
-                runOperation('slots_reset_all');
-            });
-        }
-
         function confirmClearAllData() {
             if (!requireAdminAction()) return;
             openConfirmDialog(
                 'Limpar Todos os Dados',
-                'Deseja apagar TODOS os produtos, posições do Mapa 2D, lotes e histórico salvos no banco de dados? O programa ficará completamente zerado. (Os usuários são mantidos.)',
-                async () => {
-                    const ok = await runOperation('reset_all');
-                    if (ok) selectedSlotCode = 'M1';
-                }
+                'Deseja apagar TODOS os produtos, lotes e histórico salvos no banco de dados? O programa ficará completamente zerado. (Os usuários são mantidos.)',
+                () => runOperation('reset_all')
             );
         }
 
@@ -3516,7 +2775,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             if (!Array.isArray(rowsMatrix) || rowsMatrix.length === 0) return items;
             const catalogIndex = buildCatalogIndex(); // montado uma vez para a planilha inteira
 
-            let colMap = { name: 0, category: -1, expiry: -1, qty: -1, unit: -1, slot: -1, obs: -1, sku: -1 };
+            let colMap = { name: 0, category: -1, expiry: -1, qty: -1, unit: -1, obs: -1, sku: -1 };
             let headerRowIndex = -1;
 
             for (let r = 0; r < Math.min(rowsMatrix.length, 15); r++) {
@@ -3531,7 +2790,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                         else if (cell.includes('valid') || cell.includes('venc')) colMap.expiry = idx;
                         else if (cell.includes('qtd') || cell.includes('quant') || cell.includes('saldo')) colMap.qty = idx;
                         else if (cell.includes('unid') || cell === 'un') colMap.unit = idx;
-                        else if (cell.includes('posi') || cell.includes('local') || cell.includes('prat')) colMap.slot = idx;
                         else if (cell.includes('obs') || cell.includes('nota') || cell.includes('lote')) colMap.obs = idx;
                         else if (cell.includes('sku') || cell.includes('cod') || cell.includes('cód')) colMap.sku = idx;
                     });
@@ -3576,7 +2834,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
 
                 const catVal = (colMap.category >= 0 && cells[colMap.category]) ? cells[colMap.category] : activeGroupCategory;
                 const unitVal = (colMap.unit >= 0 && cells[colMap.unit]) ? cells[colMap.unit].toLowerCase() : 'un';
-                const slotVal = (colMap.slot >= 0 && cells[colMap.slot]) ? cells[colMap.slot].toUpperCase() : '';
                 const obsVal = (colMap.obs >= 0 && cells[colMap.obs]) ? cells[colMap.obs] : '';
                 const skuVal = (colMap.sku >= 0 && cells[colMap.sku]) ? cells[colMap.sku].toUpperCase() : '';
 
@@ -3588,7 +2845,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                     expiryDate,
                     qty: !isNaN(qtyVal) && qtyVal >= 0 ? qtyVal : 1,
                     unit: unitVal || 'un',
-                    slotCode: slotVal,
                     observations: obsVal
                 });
             }
@@ -3730,7 +2986,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
 
             // --- Aba INSTRUÇÕES ---
             const instrData = [
-                ['INSTRUÇÕES DE PREENCHIMENTO DO MODELO DE IMPORTAÇÃO — SENAI 2D'],
+                ['INSTRUÇÕES DE PREENCHIMENTO DO MODELO DE IMPORTAÇÃO — SENAI'],
                 [''],
                 ['COLUNA', 'OBRIGATÓRIO?', 'FORMATO / EXEMPLOS', 'OBSERVAÇÕES'],
                 ['Produto', 'SIM', 'Texto livre', 'Nome do item. Ex: Arroz Branco 5kg'],
@@ -3811,12 +3067,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 <tr class="hover:bg-slate-50">
                     <td class="py-1.5 px-2.5 font-bold text-slate-900">${escapeHtml(it.name)}</td>
                     <td class="py-1.5 px-2.5 text-slate-600">${escapeHtml(it.category)}</td>
-                    <td class="py-1.5 px-2.5">
-                        ${it.slotCode
-                            ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#0F294A] text-white">${escapeHtml(it.slotCode)}</span>`
-                            : '<span class="text-slate-400">Auto</span>'
-                        }
-                    </td>
                     <td class="py-1.5 px-2.5">
                         <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeStyle}">${dateLabel}</span>
                     </td>
@@ -3926,10 +3176,9 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             }
 
             const mode = document.getElementById('import-mode').value;
-            const autoAllocate = document.getElementById('import-auto-allocate').checked;
             if (mode === 'replace' && !requireAdminAction()) return;
 
-            // Toda a lógica de criação de produtos e distribuição roda no servidor (validada e atômica)
+            // Toda a lógica de criação de produtos e lotes roda no servidor (validada e atômica)
             const items = parsedSpreadsheetBuffer.map(item => ({
                 name: item.name,
                 sku: item.sku || '',
@@ -3937,17 +3186,16 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 unit: item.unit || 'un',
                 qty: Number.isInteger(item.qty) && item.qty >= 0 ? item.qty : 0,
                 expiryDate: item.expiryDate || '',
-                slotCode: item.slotCode || '',
                 observations: item.observations || ''
             }));
 
             const run = async () => {
-                const ok = await runOperation('import_items', { items, mode, autoAllocate }, { form });
+                const ok = await runOperation('import_items', { items, mode }, { form });
                 if (ok) closeModal('modal-import-spreadsheet');
             };
 
             if (mode === 'replace') {
-                openConfirmDialog('Substituir Estoque', 'O modo "Substituir" apaga TODOS os produtos, posições e lotes atuais antes de importar a planilha. Continuar?', run);
+                openConfirmDialog('Substituir Estoque', 'O modo "Substituir" apaga TODOS os produtos e lotes atuais antes de importar a planilha. Continuar?', run);
                 return;
             }
             run();
@@ -3958,42 +3206,26 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
         // =========================================================================
 
         function exportCSV() {
-            const headers = ['Posicao', 'SKU', 'Produto', 'Categoria', 'Quantidade', 'Unidade', 'Validade', 'Status', 'Observacoes'];
+            const headers = ['SKU', 'Produto', 'Categoria', 'Lote', 'Quantidade', 'Unidade', 'Entrada', 'Validade', 'Status', 'Observacoes'];
             const rows = [headers.join(';')];
+            const csvText = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
-            Object.entries(appState.slots).forEach(([code, slot]) => {
-                if (!slot || !slot.productId || slot.qty <= 0) return;
-                const prod = appState.products.find(p => p.id === slot.productId);
+            appState.lots.forEach(lot => {
+                if (!lot || !lot.productId || lot.qty <= 0) return;
+                const prod = appState.products.find(p => p.id === lot.productId);
                 if (!prod) return;
-                const st = getExpiryStatus(slot.expiryDate);
+                const st = getExpiryStatus(lot.expiryDate);
                 rows.push([
-                    code,
                     prod.sku,
-                    `"${prod.name.replace(/"/g, '""')}"`,
-                    `"${prod.category.replace(/"/g, '""')}"`,
-                    slot.qty,
+                    csvText(prod.name),
+                    csvText(prod.category),
+                    csvText(lot.lot),
+                    lot.qty,
                     prod.unit,
-                    formatDateBR(slot.expiryDate),
+                    formatDateBR(lot.entryDate),
+                    formatDateBR(lot.expiryDate),
                     st.label,
-                    `"${(slot.observations || prod.observations || '').replace(/"/g, '""')}"`
-                ].join(';'));
-            });
-
-            (appState.unallocatedLots || []).forEach(u => {
-                if (!u || !u.productId || u.qty <= 0) return;
-                const prod = appState.products.find(p => p.id === u.productId);
-                if (!prod) return;
-                const st = getExpiryStatus(u.expiryDate);
-                rows.push([
-                    'Geral',
-                    prod.sku,
-                    `"${prod.name.replace(/"/g, '""')}"`,
-                    `"${prod.category.replace(/"/g, '""')}"`,
-                    u.qty,
-                    prod.unit,
-                    formatDateBR(u.expiryDate),
-                    st.label,
-                    `"${(u.observations || prod.observations || '').replace(/"/g, '""')}"`
+                    csvText(lot.observations || prod.observations)
                 ].join(';'));
             });
 
@@ -4038,7 +3270,7 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 const counts = `${parsed.products.length} produtos`;
                 openConfirmDialog(
                     'Restaurar Backup',
-                    `Substituir TODOS os produtos, posições e lotes atuais pelo backup "${file.name}" (${counts})? O histórico atual é mantido.`,
+                    `Substituir TODOS os produtos e lotes atuais pelo backup "${file.name}" (${counts})? O histórico atual é mantido.`,
                     () => runOperation('backup_restore', { backup: parsed })
                 );
             };
@@ -4057,8 +3289,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
                 });
             }
             renderDashboard();
-            renderMap();
-            renderInspector();
             renderCatalog();
             renderHistory();
             refreshIcons();
@@ -4317,7 +3547,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             saveNewUserForm,
             copyTempPassword,
             switchTab,
-            jumpToMapSlot,
             openModal,
             closeModal,
             setSlicerStatus,
@@ -4327,9 +3556,6 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             resetDashboardFilters,
             renderDashboard,
             adjustProductQuickQty,
-            selectSlot,
-            resetMapFilters,
-            renderMap,
             resetCatalogFilters,
             renderCatalog,
             renderHistory,
@@ -4338,21 +3564,15 @@ $roleClass = $currentUser['role'] === ROLE_ADMIN ? 'role-admin' : 'role-operador
             onCategoryChange,
             saveProductForm,
             deleteProduct,
-            openAllocateModal,
-            onAllocateProductChange,
-            updateAllocateExpiryPreview,
-            saveAllocateForm,
+            openEntryModal,
+            onEntryProductChange,
+            updateEntryExpiryPreview,
+            saveEntryForm,
             openWithdrawModal,
             saveWithdrawForm,
-            openTransferModal,
-            saveTransferForm,
-            clearSingleSlot,
+            editWithdrawLotExpiry,
             openEditExpiryModal,
             saveEditExpiryForm,
-            openLayoutConfigModal,
-            addCustomSlot,
-            removeCustomSlot,
-            confirmResetAllSlots,
             confirmClearAllData,
             openImportSpreadsheetModal,
             handleSpreadsheetFileUpload,

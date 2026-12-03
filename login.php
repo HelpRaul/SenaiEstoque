@@ -103,7 +103,7 @@ $titles = [
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Acesso — SENAI Estoque 2D</title>
+    <title>Acesso — SENAI Estoque</title>
     <script src="https://cdn.tailwindcss.com/3.4.16"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -123,7 +123,7 @@ $titles = [
             </svg>
             <div class="border-l border-white/20 pl-3">
                 <p class="text-sm font-extrabold text-white leading-tight">Controle de Estoque e Validades</p>
-                <p class="text-xs text-slate-300">Endereçamento 2D</p>
+                <p class="text-xs text-slate-300">Gestão de Insumos &amp; Lotes</p>
             </div>
         </div>
     </header>

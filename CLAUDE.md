@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-SENAI 2D warehouse/stock management system ("Gestão de Estoque e Endereçamento 2D"). A single-page frontend shows a top-down floor plan of storage positions, a product catalog, lots with expiry tracking, movement history, and XLSX/CSV/JSON import/export. Access requires username/password login. UI text, code comments and identifiers are in Portuguese (pt-BR); keep that convention.
+SENAI warehouse/stock management system (the repo name still says "2D"). A single-page frontend shows a stock summary, a product catalog, lots with expiry tracking (FEFO), movement history, and XLSX/CSV/JSON import/export. The old 2D floor plan of storage positions was discontinued: stock lives only in lots. Access requires username/password login. UI text, code comments and identifiers are in Portuguese (pt-BR); keep that convention.
 
 No build step, package manager, linter or test suite exists. Edit the files directly and reload. Syntax-check inline JS by extracting the `<script>` blocks and running `node --check` on them. PHP is not installed on the dev machine, so PHP can't be linted there.
 
@@ -12,7 +12,7 @@ No build step, package manager, linter or test suite exists. Edit the files dire
 
 Needs PHP 8.x and MySQL (Laragon/XAMPP):
 
-1. Create an empty database (e.g. `senai_estoque_2d`). `schema.php` → `ensureSchema()` (run by `login.php`) creates every table and migrates older databases, so importing `database.sql` is optional. That file only adds demo data and has no `CREATE DATABASE`: import it into an already-selected DB, e.g. `mysql -u root -p senai_estoque_2d < database.sql`.
+1. Create an empty database (e.g. `senai_estoque_2d`). `schema.php` → `ensureSchema()` (run by `login.php` and `index.php`) creates every table and migrates older databases, so importing `database.sql` is optional. That file only adds demo data and has no `CREATE DATABASE`: import it into an already-selected DB, e.g. `mysql -u root -p senai_estoque_2d < database.sql`.
 2. Copy `.env.example` to `.env` and set the DB credentials. `config.php` reads `.env` without `putenv()` (free hosts disable it). Real environment variables take precedence over it.
 3. Serve the folder:
    - Apache (`.htaccess` blocks sensitive files), or
@@ -59,14 +59,15 @@ Hosting constraints to respect:
   - Each function validates its input first, using the `input*` helpers. Then, inside `runWrite()` (a `GET_LOCK` plus a transaction, so all writes are serialized), it re-checks state, mutates, and calls `logHistory()`, which stamps the session user.
   - Invariants:
     - no negative balances;
-    - a withdrawal or transfer never exceeds the source balance;
+    - a withdrawal never exceeds the lot balance;
     - SKU is unique (checked in the API and enforced by a DB index);
     - integer quantities from 1 to 1,000,000;
     - ISO dates.
-  - Replacing an occupied slot requires `displace: true`. The previous contents move to `unallocated_lots` ("Estoque Geral"), never deleted.
+  - Stock is a list of lots in the `unallocated_lots` table (the name is a leftover from the floor-plan era). `opStockEntry` merges into an existing lot with the same product, expiry and lot number; `opWithdraw`, `expiry_update` (`targetType: "lot"`) work by lot id; `quick_adjust` −1 takes from the lot that expires first.
+  - Backup restore also accepts old backups (`unallocatedLots` and `slots`, both become lots; `customSlots` is ignored).
   - Imports and backup restores validate the whole payload before writing anything.
 - **Frontend**:
-  - The global `appState` = `{ products[], slots{slotCode: {...}}, unallocatedLots[], customSlots[], history[] }`. It is replaced wholesale by `applyServerData()`, and then `renderAll()` re-renders every view.
+  - The global `appState` = `{ products[], lots[], history[] }`. It is replaced wholesale by `applyServerData()`, and then `renderAll()` re-renders every view.
   - Every write goes through `runOperation(action, body, {form})`. It disables the form's submit buttons and returns the response, or `null` after showing the error as a toast. Callers close their modal only on success.
   - Keep client-side checks such as balance and SKU duplicates for instant feedback, but never rely on them.
   - The client polls `get_all` every 6 s. The poll is skipped while an operation is in flight or a `div[id^="modal-"]` is open, and a result is discarded if an operation started meanwhile (`stateVersion`).
@@ -75,8 +76,8 @@ Hosting constraints to respect:
   - Values passed to inline handlers must use `jsArg()`, e.g. `onclick="fn(${jsArg(id)})"`. `escapeHtml` alone is not safe inside a JS string in an attribute.
   - Prefer `data-*` attributes plus event delegation for new code (see the user-management list).
 - **Admin-only UI** gets the class `admin-only`, which CSS hides for `body.role-operador`. Its handlers call `requireAdminAction()`. The server enforces the same rules independently.
-- **Floor plan**: the 15 fixed positions exist in two places that must stay in sync: `BASE_FLOORPLAN` in `index.php` and `BASE_SLOT_CODES` in `estoque.php` (same order). Custom positions live in the `custom_slots` table.
-- **Adding a product/slot field** means updating, together:
+- **Floor plan removed**: `ensureSchema()` converts any rows left in the old `slots` table into lots (logged in the history) and drops `slots` and `custom_slots`. It runs from `login.php` and on every `index.php` load. The `history.slot_code` column is kept and now holds the lot reference ("Lote X" or "-"); old TRANSFERENCIA records still display.
+- **Adding a product/lot field** means updating, together:
   - the `SCHEMA_TABLES` DDL in `schema.php`, plus an `ALTER` migration in `ensureSchema()` for existing databases, and `database.sql`;
   - `buildState()`;
   - the relevant `op*` functions and `validateProductFields()`;

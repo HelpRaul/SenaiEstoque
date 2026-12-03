@@ -1,4 +1,4 @@
-# Regras de Segurança e Integridade — Estoque 2D SENAI
+# Regras de Segurança e Integridade — Estoque SENAI
 
 O servidor (PHP + MySQL) é a única fonte da verdade. O navegador apenas exibe o estado e pede operações; **toda regra abaixo é aplicada no servidor**, mesmo que alguém altere o JavaScript ou chame a API diretamente.
 
@@ -18,11 +18,10 @@ O servidor (PHP + MySQL) é a única fonte da verdade. O navegador apenas exibe 
 | Ação | Operador | Admin |
 |---|:---:|:---:|
 | Consultar estoque, histórico e exportar | ✔ | ✔ |
-| Cadastrar/editar produto, entrada, saída, transferência, validade, ajuste ±1 | ✔ | ✔ |
+| Cadastrar/editar produto, entrada, saída, validade, ajuste ±1 | ✔ | ✔ |
 | Importar planilha no modo **mesclar** | ✔ | ✔ |
 | Importar planilha no modo **substituir** | ✘ | ✔ |
 | Excluir produto | ✘ | ✔ |
-| Criar/remover posição extra, esvaziar o mapa inteiro | ✘ | ✔ |
 | Restaurar backup, limpar histórico, zerar o banco | ✘ | ✔ |
 | Gerenciar usuários | ✘ | ✔ |
 
@@ -31,12 +30,11 @@ Proteções adicionais: o admin não pode remover o próprio acesso de administr
 ## 3. Integridade do estoque
 
 - **Quantidades** são inteiros entre 1 e 1.000.000. Nenhum saldo fica negativo.
-- **Baixa e transferência** nunca podem ultrapassar o saldo da posição de origem (HTTP 422 com o saldo atual).
+- **Baixa** nunca pode ultrapassar o saldo do lote (HTTP 422 com o saldo atual). O ajuste rápido (−1) segue FEFO: sai do lote que vence primeiro.
 - **SKU único**: validado na API (HTTP 409 indicando o produto que já usa o SKU) e por índice `UNIQUE` no banco.
 - **Estoque máximo** precisa ser maior ou igual ao mínimo.
 - **Datas** devem ser válidas, no formato `AAAA-MM-DD`.
-- **Posição ocupada por outro produto**: só é substituída com confirmação explícita (`displace`). O item anterior vai para o Estoque Geral, nunca é perdido.
-- **Remover uma posição extra** com saldo move o saldo para o Estoque Geral.
+- **Entrada** de um produto com a mesma validade e o mesmo número de lote de um lote existente soma a quantidade a ele, sem criar lote duplicado.
 - **Concorrência**: todas as escritas são serializadas por uma trava (`GET_LOCK`) e rodam em transação. Se outro usuário alterou os dados, a operação falha com 404/409 e a tela é recarregada com a situação real.
 - **Importação e backup** são validados por inteiro antes de gravar qualquer coisa. Um erro indica a linha ou item problemático e nada é alterado.
 - **Autoria**: toda operação gera um registro no histórico com o usuário da sessão, preenchido pelo servidor.
